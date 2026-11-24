@@ -372,12 +372,13 @@ def run(db_path: Path, docs: Path) -> int:
             ORDER BY matches DESC
             """
         ).fetchall()
+        domestic = conn.execute(DOMESTIC_COVERAGE_SQL).fetchall()
     finally:
         conn.close()
 
     failures = sum(1 for c in checks if c.status == "FAIL")
     _write_validation(docs / "data-validation.md", checks, info)
-    _write_coverage(docs / "data-coverage.md", info, summary, limitations, yearly, competitions)
+    _write_coverage(docs / "data-coverage.md", info, summary, limitations, yearly, competitions, domestic)
     for c in checks:
         print(f"  {c.status:4}  {c.family}: {c.name} -> {c.actual}")
     return failures
@@ -397,7 +398,80 @@ def _write_validation(path: Path, checks: list[Check], info) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _write_coverage(path: Path, info, summary, limitations, yearly, competitions) -> None:
+# How CricAtlas decides what counts as an ODI, T20I, List A or first-class match.
+# Kept with the generator so every data refresh rewrites it into docs/data-coverage.md.
+FORMAT_RULES = [
+    "## What counts as an ODI, T20I, List A or first-class match here",
+    "",
+    "CricAtlas follows the ICC's official status of each match at the time it was played.",
+    "",
+    "- **ODI**: only matches the ICC lists as ODIs. Every match at an ODI World Cup is an ODI,",
+    "  including those against associate teams (e.g. England v Ireland, 2011). Outside the World",
+    "  Cup, qualifiers included, a game is an ODI only when both teams held ODI status at the time:",
+    "  at the 2018 World Cup Qualifier, West Indies v Scotland was an ODI but West Indies v",
+    "  Netherlands was not, because the Netherlands had no ODI status then.",
+    "- **List A**: one-day games between national teams without ODI status (games like West Indies v",
+    "  Netherlands above, the World Cricket League, the CWC Challenge League) count here, with",
+    "  domestic one-day cups and one-day tour matches against A teams.",
+    "- **T20I**: only matches the ICC lists as T20Is. Since January 2019 (men) and July 2018 (women)",
+    "  every T20 between ICC members is a T20I; before that both teams needed T20I status, so",
+    "  e.g. Ireland v Namibia at the 2013 World T20 Qualifier was not a T20I.",
+    "- **Other international T20s**: country-v-country T20s without T20I status, such as the one",
+    "  above, have their own option so T20I totals match the official records. They are stored",
+    "  as `T20 (other international)`.",
+    "- **Test / First-class**: only official Tests count as Tests. The ICC Intercontinental Cup",
+    "  (national teams, first-class but not Tests) and first-class tour matches count as First-class.",
+    "- **First-class and List A do not include Tests and ODIs**; those are separate options. Official",
+    "  first-class and List A career records include them, so these totals are lower by design.",
+    "- **T20 leagues and T20 domestic**: franchise leagues (IPL, BBL, WPL, ...) are separate from",
+    "  state, county and provincial competitions (Syed Mushtaq Ali, T20 Blast, ...). The Hundred,",
+    "  a 100-ball game, has its own option. T20 tour warm-up matches (e.g. Pakistan in England",
+    "  Tour Matches 2019) are in neither and do not appear in the explorers.",
+    "",
+]
+
+DOMESTIC_COVERAGE_SQL = """
+    SELECT format, gender, competition, matches, first_match, last_match
+    FROM analytics.coverage
+    WHERE format IN ('First-class domestic', 'List A domestic')
+    ORDER BY format, gender DESC, matches DESC
+"""
+
+# Major domestic competitions that a reader might assume are included. The coverage
+# section names any of them that the records do not hold. (Australia's Marsh Cup is
+# held, stored as "One-Day Cup (Australia)".)
+WELL_KNOWN_DOMESTIC = (
+    ("First-class domestic", "Ranji Trophy"),
+    ("First-class domestic", "Quaid-e-Azam Trophy"),
+    ("First-class domestic", "CSA 4-Day Series"),
+    ("First-class domestic", "West Indies Championship"),
+    ("List A domestic", "Vijay Hazare Trophy"),
+)
+
+
+def _domestic_coverage_lines(rows) -> list[str]:
+    """Which first-class and List A competitions and years the records hold."""
+    lines = [
+        "## First-class and List A: which competitions are held",
+        "",
+        "First-class and List A totals here are not full careers. They cover only the competitions",
+        "and years below, plus the national-team games described above.",
+        "",
+        "| Format | Gender | Competition | Matches | First | Last |",
+        "|---|---|---|---|---|---|",
+    ]
+    lines += [f"| {f} | {g} | {c} | {m:,} | {a} | {b} |" for f, g, c, m, a, b in rows]
+    held = {(f, c.lower()) for f, _, c, *_ in rows}
+    missing = [
+        name for fmt, name in WELL_KNOWN_DOMESTIC
+        if not any(f == fmt and name.lower().split()[0] in c for f, c in held)
+    ]
+    if missing:
+        lines += ["", "Not held, among others: " + ", ".join(missing) + "."]
+    return lines + [""]
+
+
+def _write_coverage(path: Path, info, summary, limitations, yearly, competitions, domestic) -> None:
     built, cs_latest, aucb_latest, espn_latest, matches, deliveries = info
     lines = [
         "# CricAtlas data coverage and limitations",
@@ -422,6 +496,8 @@ def _write_coverage(path: Path, info, summary, limitations, yearly, competitions
         "matches, or for games older than these ranges. Analyses that need line or length must say",
         "so when a player's matches fall outside the covered period.",
         "",
+        *FORMAT_RULES,
+        *_domestic_coverage_lines(domestic),
         "## Summary by format",
         "",
         "| Format | Gender | Matches | Ball-by-ball from | Ball-by-ball to | Length from | Length to | Length % in period | Line from | Line to | Line % in period |",

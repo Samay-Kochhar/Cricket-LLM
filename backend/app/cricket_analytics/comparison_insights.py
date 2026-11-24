@@ -174,9 +174,22 @@ def _metric_clause(
     leader_value = first_value if leader == first_player else second_value
     other_value = second_value if leader == first_player else first_value
     return (
-        f"{leader} {_single_metric_verb(metric)} {other}: "
+        f"{leader} {_single_metric_verb(metric)} {other}{_margin(leader_value, other_value)}: "
         f"{_number(leader_value)} vs {_number(other_value)}"
     )
+
+
+def _margin(leader_value: object, other_value: object) -> str:
+    """Say how big the lead is, so 93.51 vs 92.64 does not read like a clear win."""
+    larger = max(abs(float(leader_value)), abs(float(other_value)))
+    if larger == 0:
+        return ""
+    gap = abs(float(leader_value) - float(other_value)) / larger
+    if gap < 0.02:
+        return ", but only just"
+    if gap >= 0.15:
+        return " by a clear margin"
+    return ""
 
 
 def _focus_metric(compare: PlayerCompareResult) -> str | None:

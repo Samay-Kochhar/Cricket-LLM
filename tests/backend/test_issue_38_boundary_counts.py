@@ -101,7 +101,7 @@ def test_kohli_six_count_executes_end_to_end_with_database_evidence() -> None:
         "Matches",
     ]
     assert response.tables[0].rows[0][1] == 154
-    assert "ODI database" in response.summaries[0].body
+    assert response.summaries[0].body.startswith("In ODIs,")
     assert "154" in response.summaries[0].body
     trace = json.loads(
         next(
@@ -131,7 +131,7 @@ def test_kohli_four_count_executes_through_the_same_evidence_path() -> None:
         "Matches",
     ]
     assert response.tables[0].rows[0][1] == 1309
-    assert "Four Count is 1309" in response.summaries[0].body
+    assert "hit 1309 fours" in response.summaries[0].body
 
 
 @pytest.mark.parametrize(

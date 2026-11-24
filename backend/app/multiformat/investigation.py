@@ -575,6 +575,10 @@ class Investigator:
                     else:
                         query = self.database.run(str(args.get("sql", "")), str(args.get("purpose", "")))
                         result.queries.append(query)
+                        from backend.app.services.progress import report
+
+                        count = len(result.queries)
+                        report(f"Gemini has checked the records {count} time{'s' if count != 1 else ''}")
                         result.trace.append(f"query {len(result.queries)}: {query.error or f'{len(query.rows)} rows'}")
                         reply = query.for_model(len(result.queries))
                 elif name == "submit_answer":
@@ -639,10 +643,21 @@ class Investigator:
             query = result.queries[index - 1]
             columns, positions = _table_selection(spec.get("columns"), query.columns)
             limit = max(1, min(int(spec.get("max_rows") or 25), 50))
+            rows = [[row[p] for p in positions] for row in query.rows[:limit]]
+            if "format" in columns and "competition" in query.columns:
+                from backend.app.multiformat.categories import category_for
+
+                format_index = columns.index("format")
+                competition_index = query.columns.index("competition")
+                for row, original in zip(rows, query.rows):
+                    if row[format_index] == "T20 domestic":
+                        competition = original[competition_index]
+                        if isinstance(competition, str) and competition:
+                            row[format_index] = category_for("T20 domestic", competition) or "Other T20s"
             tables.append(TableBlock(
                 title=_safe(str(spec.get("title") or f"Query {index}")),
                 columns=columns,
-                rows=[[row[p] for p in positions] for row in query.rows[:limit]],
+                rows=rows,
             ))
             used.append(index)
         if not tables:

@@ -24,6 +24,12 @@ COMPETITIONS = [
     (r"county championship", "County Championship", "%County Championship%"),
     (r"sheffield shield", "Sheffield Shield", "%Sheffield Shield%"),
 ]
+# "T20" / "T20s" on their own: not T20Is, the T20 Blast, a T20 World Cup or ILT20.
+BARE_T20 = re.compile(
+    r"(?<!league )\b(?:all\s+)?(?:t20s?|twenty20)\b(?!\s*(?:is?\b|internationals?|blast|world cup))",
+    re.I,
+)
+ALL_FORMATS = re.compile(r"\ball[ -]formats?\b|\bacross formats\b|\bevery format\b", re.I)
 STOP = set(
     "what whats how who which is are was the in of for and against did does do show me give his her their to a an at on by with vs versus batting bowling record stats statistics numbers strike rate average economy economical runs wickets line length short full balls ball since from career best most highest lowest leading top data limits formats compare comparison powerplay death middle overs venue score scored has have many hit taken women womens men mens hundred test tests t20 t20i ipl bbl psl cpl wpl wbbl sa20 county championship blast fast medium pace spin left right arm leg off stump innings batter batters batsman batsmen bowler bowlers player players keeper keepers wicketkeeper fielder fielders captain finisher opener openers".split()
 )
@@ -371,24 +377,29 @@ class DeterministicPlanner:
                                 gender=row["gender"],
                             )
                         )
-            if not p.scopes or re.search(r"compare|across|versus|\bvs\b", q):
-                for pattern, label, fmt in [
-                    (
-                        r"\b(?:the |women's |men's )?hundred\b",
-                        "The Hundred",
-                        "The Hundred",
-                    ),
-                    (r"\bt20\s?is?\b|t20 internationals?", "T20Is", "T20I"),
-                    (r"\btests?\b", "Tests", "Test"),
-                    (r"\bodis?\b|one.day international", "ODIs", "ODI"),
-                    (r"first.class", "first-class cricket", "First-class domestic"),
-                ]:
-                    if re.search(pattern, q):
-                        p.scopes.append(
-                            ScopePlan(label=label, format=fmt, gender=gender)
-                        )
+            # Every format the question names is kept ("T20Is and the IPL"), so one
+            # is never silently dropped. "a hundred" (a century) is not The Hundred
+            # once another scope is named.
+            listed = bool(p.scopes) and not re.search(r"compare|across|versus|\bvs\b", q)
+            for pattern, label, fmt in [
+                (
+                    r"\b(?:the |women's |men's )?hundred\b",
+                    "The Hundred",
+                    "The Hundred",
+                ),
+                (r"\bt20\s?is?\b|t20 internationals?", "T20Is", "T20I"),
+                (r"\btests?\b", "Tests", "Test"),
+                (r"\bodis?\b|one.day international", "ODIs", "ODI"),
+                (r"first.class", "first-class cricket", "First-class domestic"),
+            ]:
+                if fmt == "The Hundred" and listed and not re.search(r"\bthe hundred\b", q):
+                    continue
+                if re.search(pattern, q):
+                    p.scopes.append(
+                        ScopePlan(label=label, format=fmt, gender=gender)
+                    )
             if re.search(r"\bt20s?\b|twenty20", q) and (
-                not p.scopes or any(s.format == "ODI" for s in p.scopes)
+                not p.scopes or any(s.format == "ODI" for s in p.scopes) or BARE_T20.search(q)
             ):
                 p.scopes.append(
                     ScopePlan(
@@ -397,6 +408,8 @@ class DeterministicPlanner:
                         gender=gender,
                     )
                 )
+            if ALL_FORMATS.search(q) and not p.scopes:
+                p.scopes.append(ScopePlan(label="all formats", gender=gender))
         coverage = bool(
             re.search(
                 r"\bdata\b|coverage|\bcovered\b|which formats|limits|availability|available|how far back|go back to",

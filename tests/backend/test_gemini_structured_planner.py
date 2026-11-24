@@ -609,7 +609,7 @@ def test_typed_batter_comparison_preserves_players_style_metric_and_sample_in_li
         "Matches",
     ]
     assert response.summaries[0].body == (
-        "Shreyas Iyer had a higher batting average than KL Rahul: 71.4 vs 54."
+        "Shreyas Iyer had a higher batting average than KL Rahul by a clear margin: 71.4 vs 54."
     )
 
 

@@ -577,7 +577,7 @@ def test_direct_bowling_strike_rate_uses_legal_balls_per_bowler_wicket(
     ]
     row = response.tables[0].rows[0]
     assert row[1] == round(row[2] / row[3], 2)
-    assert "Bowling Strike Rate" in response.summaries[0].body
+    assert "bowling strike rate" in response.summaries[0].body
 
 
 def test_bowling_strike_rate_ranking_excludes_zero_wicket_rows(

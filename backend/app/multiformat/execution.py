@@ -2,12 +2,35 @@
 
 from dataclasses import replace
 
+from backend.app.multiformat.categories import T20_COMPETITIONS_COLUMN, label_t20_formats
 from backend.app.multiformat.service import (
     _rows,
     _role_parts,
     _BALL_BATTING_AGG,
     _batting_rates,
 )
+
+
+class AnyOf:
+    """Deliveries matching any of several filters, each delivery counted once.
+
+    The filters differ only in scope (format/competition); every other field
+    (years, phase, bowling type, ...) is shared, so it is read from the first.
+    """
+
+    def __init__(self, filters):
+        self.filters = tuple(filters)
+
+    def sql(self):
+        parts, params = [], []
+        for flt in self.filters:
+            where, values = flt.sql()
+            parts.append(f"({where})")
+            params.extend(values)
+        return "(" + " OR ".join(parts) + ")", params
+
+    def __getattr__(self, name):
+        return getattr(self.filters[0], name)
 
 
 def coverage(service, flt):
@@ -18,9 +41,9 @@ def coverage(service, flt):
         else "d.format,d.gender"
     )
     with service._connect() as c:
-        return _rows(
+        rows = _rows(
             c,
-            f"""SELECT {dims},
+            f"""SELECT {dims}, {T20_COMPETITIONS_COLUMN},
             count(DISTINCT match_id) AS matches, min(match_date) AS first_match, max(match_date) AS last_match,
             count(*) AS deliveries, count(d.line) AS with_line, count(d.length) AS with_length,
             min(d.match_date) FILTER (d.line IS NOT NULL) AS first_line,
@@ -30,6 +53,8 @@ def coverage(service, flt):
             FROM analytics.deliveries d WHERE {where} GROUP BY ALL ORDER BY {dims}""",
             params,
         )
+
+    return label_t20_formats(rows)
 
 
 def aggregate(
@@ -43,6 +68,7 @@ def aggregate(
     metric="runs",
     limit=10,
     descending=None,
+    combine_formats=False,
 ):
     where, params = flt.sql()
     # Career and scope totals include own non-striker dismissals. Per-ball
@@ -65,6 +91,9 @@ def aggregate(
         if dimension not in {"line", "length", "venue", "format"}:
             raise ValueError("Invalid dimension")
         groups = [f"d.{dimension}"]
+    elif combine_formats:
+        # One row across every format in the filter, e.g. "T20I + T20 domestic".
+        groups = ["string_agg(DISTINCT d.format, ' + ' ORDER BY d.format) AS format", "d.gender"]
     else:
         groups = ["d.format", "d.gender"]
     if player_id:
@@ -79,12 +108,17 @@ def aggregate(
         else "count(*)"
     )
     with service._connect() as c:
+        competitions = (
+            f", {T20_COMPETITIONS_COLUMN}"
+            if not ranking and dimension in {None, "format"}
+            else ""
+        )
         rows = _rows(
             c,
-            f"SELECT {', '.join(groups)}, min(d.match_date) AS first_match,max(d.match_date) AS last_match, {delivery_count} AS delivery_rows, {agg} FROM {source}{join} WHERE {where} GROUP BY ALL",
+            f"SELECT {', '.join(groups)}, min(d.match_date) AS first_match,max(d.match_date) AS last_match, {delivery_count} AS delivery_rows, {agg}{competitions} FROM {source}{join} WHERE {where} GROUP BY ALL",
             params,
         )
-    rows = [rates(r) for r in rows]
+    rows = [rates(r) for r in label_t20_formats(rows)]
     if dimension in {"line", "length"}:
         total = sum(r["delivery_rows"] for r in rows)
         for r in rows:

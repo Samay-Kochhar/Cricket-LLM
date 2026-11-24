@@ -47,7 +47,7 @@ INTERPRETED_WORDS = set(
     plays playing sixes fours dismissed dismiss dismisses dismissing got gets out taken take took
     conceded concede conceding career record records stats stat statistics numbers figures overall total
     best highest most top lowest leading fewest fastest quickest slowest worst minimum min least
-    compare comparison compared versus vs v against better more often frequent frequently
+    compare comparison compared versus vs v against better more often frequent frequently across every
     powerplay power play middle death final overs over first last
     left right arm fast medium pace pacer pacers seam seamer seamers spin spinner spinners leg off
     orthodox legspin legspinner legspinners offspin offspinner offspinners
@@ -59,6 +59,9 @@ INTERPRETED_WORDS = set(
     cope deal fare fared does
     """.split()
 )
+
+# Words that only join the formats of a question naming several of them.
+MULTI_SCOPE_WORDS = {"both", "combined", "together", "plus"}
 
 NUMBER_WORDS = set(
     "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
@@ -121,6 +124,8 @@ def _player_words(names, player_id: str) -> set[str]:
 
 def unmatched_words(question: str, plan: UnderstandingPlan, names) -> list[str]:
     """Question words that no part of the plan accounts for, in question order."""
+    # "T20s"/"ODIs" split into "t" + "s"; the plural adds no meaning of its own.
+    question = re.sub(r"\b(t20|odi)s\b", r"\1", question, flags=re.I)
     tokens = words(question)
     consumed: set[int] = set()
     for start, end, *rest in names.spot(question):
@@ -142,6 +147,8 @@ def unmatched_words(question: str, plan: UnderstandingPlan, names) -> list[str]:
         known |= set(words(plan.opponent))
     if plan.over_from or plan.over_to:
         known |= NUMBER_WORDS
+    if len(plan.scopes) > 1:
+        known |= MULTI_SCOPE_WORDS  # "T20Is and the IPL both", "combined"
     if plan.intent == "venue":
         known |= {"innings", "inning"}  # venue summaries report first/second-innings scores
     leftovers = [t for i, t in enumerate(tokens) if i not in consumed and t not in known]

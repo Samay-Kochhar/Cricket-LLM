@@ -24,7 +24,7 @@ SECRET_KEYS = (
     "CRICATLAS_DATA_SHA256",
     "CRICATLAS_DATA_ARCHIVE_MEMBER",
 )
-SERVICE_BUNDLE_VERSION = 4
+SERVICE_BUNDLE_VERSION = 5
 PLAYER_EXPLORER_BUNDLE_VERSION = 1
 
 
@@ -42,6 +42,8 @@ def apply_cloud_secrets() -> None:
     os.environ.setdefault("DUCKDB_PATH", str(DB_PATH))
     os.environ.setdefault("USE_SEMANTIC_ANALYTICS_V2", "true")
     os.environ.setdefault("SEMANTIC_V2_DEV_FALLBACK", "false")
+    # Ask "which format?" rather than quietly answering a format-less question from ODIs.
+    os.environ.setdefault("CRICATLAS_ASK_FOR_FORMAT", "true")
 
 
 def _database_signature(path: Path) -> tuple[str, int | None, int | None]:
@@ -166,13 +168,32 @@ def render_chart(chart: Any) -> None:
     st.plotly_chart(figure, use_container_width=True, config={"displayModeBar": False})
 
 
-def render_query_response(response: Any) -> None:
-    status_label = response.status.value.replace("_", " ").title()
-    st.markdown(f"<span class='status-pill'>{status_label}</span>", unsafe_allow_html=True)
+HIDDEN_COLUMNS = {"delivery_rows"}
+COLUMN_LABELS = {"dot_ball_pct": "Dot ball %", "strike_rate": "Strike rate", "first_match": "First match", "last_match": "Last match"}
 
+
+def column_label(column: str) -> str:
+    """Show 'dot_ball_pct' as 'Dot ball %'; leave labels that are already readable alone."""
+    if column in COLUMN_LABELS:
+        return COLUMN_LABELS[column]
+    if column != column.lower():
+        return column
+    return column.replace("_pct", " %").replace("_", " ").capitalize()
+
+
+def _same_text(text: str) -> str:
+    return " ".join(text.split()).lower()
+
+
+def render_query_response(response: Any, answer_text: str = "") -> None:
+    # The headline above already gives the answer; only show summaries that add something.
+    shown = _same_text(answer_text)
     for summary in response.summaries:
+        if _same_text(summary.body) in shown:
+            continue
         with st.container(border=True):
-            st.markdown(f"#### {summary.title}")
+            if summary.title not in {"Answer", "Results"}:
+                st.markdown(f"#### {summary.title}")
             st.markdown(summary.body)
 
     for insufficiency in response.insufficiencies:
@@ -182,7 +203,10 @@ def render_query_response(response: Any) -> None:
 
     for table in response.tables:
         st.markdown(f"#### {table.title}")
-        rows = [dict(zip(table.columns, row, strict=False)) for row in table.rows]
+        rows = [
+            {column_label(column): value for column, value in zip(table.columns, row, strict=False) if column not in HIDDEN_COLUMNS}
+            for row in table.rows
+        ]
         st.dataframe(rows, use_container_width=True, hide_index=True)
 
     for chart in response.charts:
@@ -194,10 +218,15 @@ def render_query_response(response: Any) -> None:
                 unit = f" ({metric.unit})" if metric.unit else ""
                 st.markdown(f"**{metric.label}{unit}:** `{metric.formula}`")
             for note in response.evidence_notes:
-                if not note.title.startswith("Semantic trace"):
-                    st.markdown(f"**{note.title}:** {note.detail}")
+                if "trace" in note.title.lower():
+                    continue  # internal step-by-step record, not useful to a reader
+                title = note.title.removeprefix("Semantic V2 ").capitalize() if note.title.startswith("Semantic V2 ") else note.title
+                st.markdown(f"**{title}:** {note.detail}")
             for citation in response.citations:
-                st.markdown(f"- [{citation.label}]({citation.locator}) — {citation.source_type.value}")
+                if str(citation.locator).startswith("http"):
+                    st.markdown(f"- [{citation.label}]({citation.locator})")
+                else:
+                    st.markdown(f"- Source: {citation.label}")
 
 
 def apply_ranking_controls(message_index: int, widget_prefix: str) -> None:
@@ -346,8 +375,14 @@ def render_reply(reply_data: dict[str, Any], message_index: int | None = None) -
 
     reply = ChatReply.model_validate(reply_data)
     display_message = reply.message.split("\n\n", maxsplit=1)[0] if reply.query_response else reply.message
+    understood = None
+    if display_message.startswith("Showing: ") and "\n" in display_message:
+        # "Showing: players · format" says what was searched; lead with the answer instead.
+        understood, display_message = display_message.split("\n", maxsplit=1)
     headline = st.empty()
     headline.markdown(display_message)
+    if understood:
+        st.caption(understood.replace("Showing: ", "Searched: ", 1))
     if reply.resolution_note:
         st.caption(reply.resolution_note)
     if reply.query_response:
@@ -358,12 +393,67 @@ def render_reply(reply_data: dict[str, Any], message_index: int | None = None) -
         ):
             headline.empty()
             return
-        render_query_response(reply.query_response)
+        render_query_response(reply.query_response, reply.message)
     clarification_options = getattr(reply, "clarification_options", [])
-    if clarification_options:
-        st.info("Try one of these clarified versions: " + " · ".join(item.label for item in clarification_options))
+    is_latest = message_index is not None and message_index == len(st.session_state.get("messages", [])) - 1
+    if clarification_options and is_latest:
+        columns = st.columns(min(len(clarification_options), 4))
+        for index, item in enumerate(clarification_options):
+            if columns[index % len(columns)].button(item.label, key=f"choice-{message_index}-{index}", use_container_width=True):
+                st.session_state.pending_prompt = item.message
+                st.rerun()
+    elif clarification_options:
+        st.caption("Options: " + " · ".join(item.label for item in clarification_options))
     if reply.suggestions:
         st.caption("Continue with: " + " · ".join(reply.suggestions[:3]))
+
+
+SLOW_ANSWER_SECONDS = 15
+
+
+def answer_with_progress(produce_reply: Any) -> Any:
+    """Work out the answer in the background while showing each step and the time taken.
+
+    Before this, a slow answer showed one unchanging spinner for up to two minutes,
+    which looked frozen.
+    """
+    import queue
+    import threading
+    import time
+
+    from backend.app.services.progress import reporting
+
+    steps: queue.Queue[str] = queue.Queue()
+    outcome: dict[str, Any] = {}
+
+    def work() -> None:
+        try:
+            with reporting(steps.put):
+                outcome["reply"] = produce_reply()
+        except BaseException as exc:  # handed back to the page below
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=work, name="cricatlas-answer", daemon=True)
+    started = time.monotonic()
+    worker.start()
+    with st.status("Reading your question…", expanded=True) as status:
+        current = "Reading your question"
+        timer = st.empty()
+        while worker.is_alive():
+            while not steps.empty():
+                step = steps.get()
+                if step != current:
+                    status.write(f"✓ {current}")
+                    current = step
+            elapsed = int(time.monotonic() - started)
+            status.update(label=f"{current}… ({elapsed}s)")
+            if elapsed >= SLOW_ANSWER_SECONDS:
+                timer.caption("Still working. Harder questions can take up to two minutes.")
+            worker.join(0.5)
+        status.update(label=f"Answer ready ({int(time.monotonic() - started)}s)", state="complete", expanded=False)
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["reply"]
 
 
 def render_page() -> None:
@@ -505,9 +595,9 @@ def render_page() -> None:
 
     if not st.session_state.messages:
         examples = (
-            "How many ODI runs has Virat Kohli scored in this database?",
-            "Compare Rohit Sharma and Virat Kohli's batting strike rate.",
-            "Show Jasprit Bumrah's bowling economy by phase.",
+            "How many ODI runs has Virat Kohli scored?",
+            "Compare Rohit Sharma and Virat Kohli's ODI batting strike rate.",
+            "Show Jasprit Bumrah's ODI bowling economy by phase.",
         )
         columns = st.columns(len(examples))
         for index, example in enumerate(examples):
@@ -533,8 +623,9 @@ def render_page() -> None:
         st.markdown(question)
 
     try:
-        with st.spinner("Preparing the evidence…"):
-            services = initialize_services(SERVICE_BUNDLE_VERSION)
+        with st.chat_message("assistant"):
+            with st.spinner("Loading the cricket records…"):
+                services = initialize_services(SERVICE_BUNDLE_VERSION)
             from backend.app.services.chat_service import ChatHistoryTurn
 
             history = [ChatHistoryTurn.model_validate(turn) for turn in st.session_state.history]
@@ -547,9 +638,9 @@ def render_page() -> None:
                     if st.session_state.conversation_state
                     else None
                 )
-                reply = chat_service.reply(question, history, state)
+                reply = answer_with_progress(lambda: chat_service.reply(question, history, state))
             else:
-                reply = chat_service.reply(question, history)
+                reply = answer_with_progress(lambda: chat_service.reply(question, history))
     except Exception:
         LOGGER.exception("CricAtlas Streamlit data service failed to initialize")
         from backend.app.services.chat_service import ChatReply

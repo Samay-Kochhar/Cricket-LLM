@@ -340,7 +340,7 @@ class SemanticAnalyticsService:
             evidence_notes=self._trace_notes(trace, plan),
             citations=[
                 Citation(
-                    label="Semantic aggregate source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -455,7 +455,7 @@ class SemanticAnalyticsService:
             evidence_notes=notes,
             citations=[
                 Citation(
-                    label="Semantic dismissal-type source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -532,7 +532,7 @@ class SemanticAnalyticsService:
             evidence_notes=self._trace_notes(trace, plan),
             citations=[
                 Citation(
-                    label="Semantic player comparison source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -600,7 +600,7 @@ class SemanticAnalyticsService:
             evidence_notes=[*self._trace_notes(trace, plan), *visual_notes],
             citations=[
                 Citation(
-                    label="Semantic matchup source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -739,7 +739,7 @@ class SemanticAnalyticsService:
                     ],
                     citations=[
                         Citation(
-                            label="Semantic split comparison source",
+                            label="ODI ball-by-ball records",
                             source_type=CitationSource.database,
                             locator="analytics.deliveries_v1",
                         )
@@ -785,7 +785,7 @@ class SemanticAnalyticsService:
             ],
             citations=[
                 Citation(
-                    label="Semantic split comparison source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -869,7 +869,7 @@ class SemanticAnalyticsService:
             ],
             citations=[
                 Citation(
-                    label="Semantic tactical workup source",
+                    label="ODI ball-by-ball records",
                     source_type=CitationSource.database,
                     locator="analytics.deliveries_v1",
                 )
@@ -1950,7 +1950,7 @@ class SemanticAnalyticsService:
                 ]
             )
         return TableBlock(
-            title="Semantic aggregate result",
+            title="Results",
             columns=[_label(column) for column in columns],
             rows=table_rows,
         )
@@ -2003,7 +2003,7 @@ class SemanticAnalyticsService:
             sort_value = _display_value(top.get(plan.sort.by))
             order = "lowest first" if plan.sort.direction == "asc" else "highest first"
             return SummaryBlock(
-                title="Semantic aggregate answer",
+                title="Answer",
                 body=(
                     f"{context}{subject} ranks first for {_label(plan.sort.by)} at {sort_value} "
                     f"({order}); {_label(plan.metric)} is {metric_text}{sample_text}."
@@ -2027,27 +2027,68 @@ class SemanticAnalyticsService:
                     else "On scoring rate alone, this does point to a possible weakness."
                 )
             return SummaryBlock(
-                title="Semantic weakness check",
+                title="Weakness check",
                 body=(
                     f"For {subject} on {context}, {_label(plan.metric)} is {metric_text}{sample_text}. "
                     f"{verdict} Cross-check dot-ball percentage, false-shot percentage, and dismissals before making the final call."
                 ),
             )
         if len(rows) == 1 and subject != "overall":
-            database_scope = (
-                "Within the ODI database, "
+            counted = {
+                "runs_scored": "scored {value} runs",
+                "wickets_taken": "took {value} wickets",
+                "four_count": "hit {value} fours",
+                "six_count": "hit {value} sixes",
+            }
+            if plan.metric in counted and isinstance(top.get(plan.metric), int):
+                statement = counted[plan.metric].format(value=top[plan.metric])
+                sentence = f"{subject} {statement}{sample_text}"
+            else:
+                sentence = f"{subject}'s {_plain_label(plan.metric)} is {metric_text}{sample_text}"
+            in_odis = (
+                "In ODIs, "
                 if plan.metric
                 in {"four_count", "six_count", "boundary_ball_count", "boundary_runs"}
                 else ""
             )
+            return SummaryBlock(title="Answer", body=_sentence_case(f"{in_odis}{context[:1].lower() + context[1:] if in_odis else context}{sentence}."))
+        player = next(
+            (plan.filters.get(key) for key in ("batter", "bowler") if isinstance(plan.filters.get(key), str)),
+            None,
+        )
+        if (
+            player
+            and context == f"For {player}, "
+            and dimension_columns == ["phase"]
+            and 2 <= len(rows) <= 3
+            and (not plan.sort or plan.sort.by == plan.metric)
+        ):
+            # "Bumrah's economy by phase": list every phase, each with its sample size.
+            column = "phase"
+            order = {"powerplay": 0, "middle": 1, "death": 2}
+            ordered = sorted(rows, key=lambda row: order.get(str(row.get(column)), 9))
+            unit = "%" if metric_unit == "percent" else ""
+            parts = []
+            for row in ordered:
+                if row.get(plan.metric) is None:
+                    continue
+                part = (
+                    f"{_phase_name(str(_display_dimension_value(row.get(column), column)))} "
+                    f"{_display_value(row.get(plan.metric))}{unit}"
+                )
+                count = row.get(sample_key) or row.get("balls") or row.get("legal_balls")
+                if count:
+                    part += f" ({count} {sample_label}{'' if count == 1 else 's'})"
+                parts.append(part)
             return SummaryBlock(
-                title="Semantic aggregate answer",
+                title="Answer",
                 body=(
-                    f"{database_scope}{context}{subject}'s {_label(plan.metric)} is {metric_text}{sample_text}."
+                    f"{player}'s {_plain_label(plan.metric)} by {column.replace('_', ' ')}: "
+                    + ", ".join(parts) + "."
                 ),
             )
         return SummaryBlock(
-            title="Semantic aggregate answer",
+            title="Answer",
             body=(
                 f"{context}{subject} ranks first for {_label(plan.metric)} at {metric_text}{sample_text}."
                 + (
@@ -2116,7 +2157,7 @@ class SemanticAnalyticsService:
             "rank_value",
         ]
         return TableBlock(
-            title="Semantic split comparison result",
+            title="Comparison",
             columns=[_label(column) for column in columns],
             rows=[[ _display_value(row.get(column)) for column in columns] for row in rows],
         )
@@ -2161,7 +2202,7 @@ class SemanticAnalyticsService:
             else "The ranking compares only entities that meet the sample minimum on both sides."
         )
         return SummaryBlock(
-            title="Semantic split comparison answer",
+            title="Answer",
             body=(
                 f"{lead} {_label(split_build.split_a_label)} {value_a}{suffix} "
                 f"from {sample_a} {sample_unit}, and {_label(split_build.split_b_label)} "
@@ -2173,7 +2214,7 @@ class SemanticAnalyticsService:
     @staticmethod
     def _comparison_table_for_rows(compare: player_compare_executor.PlayerCompareResult) -> TableBlock:
         return TableBlock(
-            title="Semantic player comparison",
+            title="Player comparison",
             columns=[_label(column) for column in compare.columns],
             rows=[
                 [
@@ -2221,7 +2262,7 @@ class SemanticAnalyticsService:
     @staticmethod
     def _comparison_summary_for_rows(compare: player_compare_executor.PlayerCompareResult) -> SummaryBlock:
         return SummaryBlock(
-            title="Semantic player comparison answer",
+            title="Answer",
             body=build_player_comparison_insight(compare),
         )
 
@@ -2270,7 +2311,7 @@ class SemanticAnalyticsService:
         if plan.metric in {"dot_balls", "bowler_dot_balls"}:
             columns.append(plan.metric)
         return TableBlock(
-            title="Semantic matchup result",
+            title="Matchup",
             columns=[_matchup_column_label(column) for column in columns],
             rows=[[_display_value(row.get(column)) for column in columns] for row in rows],
         )
@@ -2301,7 +2342,7 @@ class SemanticAnalyticsService:
                 unit = "%" if "percentage" in plan.metric else ""
                 requested_metric = f" {_label(plan.metric)}: {value}{unit}."
             return SummaryBlock(
-                title="Semantic matchup answer",
+                title="Answer",
                 body=(
                     f"{named_batter} scored {runs} runs from {balls} balls against {named_bowler}, "
                     f"with {dismissals} {dismissal_label} and a batting strike rate of {strike_rate}. "
@@ -2318,7 +2359,7 @@ class SemanticAnalyticsService:
         low_sample = " low-sample flagged" if top.get("low_sample") else ""
         ranking_note = f" Ranking: {matchup_build.ranking_note}." if matchup_build.ranking_note else ""
         return SummaryBlock(
-            title="Semantic matchup answer",
+            title="Answer",
             body=(
                 f"Within the available ODI dataset, {subject} ranks first for {_label(plan.metric)} "
                 f"with {sample} balls in the matchup sample{low_sample}.{ranking_note}"
@@ -2395,6 +2436,19 @@ def _label(value: str) -> str:
         return get_metric(value).label
     except KeyError:
         return value.replace("_", " ").title()
+
+
+def _plain_label(value: str) -> str:
+    """'Batting Strike Rate' -> 'batting strike rate' for use inside a sentence; keeps 'LBW'."""
+    return " ".join(word if word.isupper() and len(word) > 1 else word.lower() for word in _label(value).split())
+
+
+def _sentence_case(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _phase_name(value: str) -> str:
+    return {"middle": "middle overs", "death": "death overs"}.get(value, value)
 
 
 def _matchup_column_label(value: str) -> str:

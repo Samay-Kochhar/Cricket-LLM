@@ -14,6 +14,8 @@ from backend.app.cricket_analytics.venue_resolution import same_venue_family, ve
 from backend.app.domain.evidence_models import CitationSource, EvidenceStatus, QueryInterpretation, QueryResponse
 from backend.app.services.follow_up_suggester import suggest_follow_ups
 from backend.app.services.gemini_client import GeminiClient
+from backend.app.services.progress import report
+from backend.app.multiformat.understanding import BARE_T20
 from backend.app.services.query_classes import QueryClass
 
 STOPWORDS = {
@@ -110,6 +112,9 @@ class ChatService:
     # Answers questions naming a non-ODI format or competition (IPL, Tests, T20Is,
     # ...) from the multi-format database; returns None for everything else.
     multiformat: object | None = None
+    # The website turns this on so a question without a format (ODI, Test, IPL...)
+    # is asked about instead of quietly answered from ODIs.
+    ask_for_format: bool = False
     _venue_names: tuple[str, ...] | None = field(default=None, init=False, repr=False)
 
     def reply(
@@ -118,6 +123,16 @@ class ChatService:
         history: list[ChatHistoryTurn],
         conversation_state: ConversationState | None = None,
     ) -> ChatReply:
+        report("Reading your question")
+        other = self._ask_to_type_formats(message, conversation_state)
+        if other is not None:
+            return other
+        message, conversation_state = self._apply_format_choice(message, conversation_state)
+        format_question = self._ask_for_format(message, history, conversation_state) or self._ask_which_t20(
+            message, conversation_state
+        )
+        if format_question is not None:
+            return format_question
         reply = self._reply(message, history, conversation_state)
         reply = self._investigate_odi_refusal(message, reply)
         if reply.query_response is not None:
@@ -127,6 +142,121 @@ class ChatService:
             notes[:] = [n for n in notes if n.title != "Afghanistan coverage"]
             notes.append(EvidenceNote(title="Afghanistan coverage", detail=AFGHAN_NOTE))
         return reply
+
+    def _apply_format_choice(
+        self, message: str, conversation_state: ConversationState | None
+    ) -> tuple[str, ConversationState | None]:
+        """Turn a typed reply such as "Tests" into the full question it answers."""
+        pending = conversation_state.pending_clarification if conversation_state else None
+        if pending is None or pending.kind != "format":
+            return message, conversation_state
+        cleared = conversation_state.model_copy(update={"pending_clarification": None})
+        if cleared == ConversationState():
+            # Nothing was remembered before the format question: answer it as a fresh
+            # question, otherwise the ODI rules would read it as a follow-up.
+            cleared = None
+        # "T20Is only" (the button label typed out) means "T20Is".
+        reply = re.sub(r"\s+", " ", re.sub(r"\b(?:only|just|please)\b", " ", message, flags=re.I)).strip().rstrip(" ?.!")
+        # Several formats are fine: "T20Is and IPL", "IPL, The Hundred and BBL".
+        if only_formats(reply):
+            original = pending.original_message
+            if BARE_T20.search(original):
+                # Answering "which T20?": the choice replaces the word "T20".
+                return BARE_T20.sub(reply, original, count=1), cleared
+            return _with_format(original, reply), cleared
+        return message, cleared
+
+    def _ask_to_type_formats(
+        self, message: str, conversation_state: ConversationState | None
+    ) -> ChatReply | None:
+        """The "Other / several" button: keep the format question open and ask for typing."""
+        pending = conversation_state.pending_clarification if conversation_state else None
+        if pending is None or pending.kind != "format" or message.strip() != OTHER_FORMATS:
+            return None
+        return ChatReply(
+            mode="clarification",
+            message=(
+                "Type the formats or competitions you want, for example \u201cT20Is and IPL\u201d "
+                "or \u201cIPL, The Hundred and BBL\u201d. Each one gets its own row, plus a combined total."
+            ),
+            conversation_state=conversation_state,
+        )
+
+    def _ask_which_t20(
+        self, message: str, conversation_state: ConversationState | None
+    ) -> ChatReply | None:
+        """"T20" alone could mean T20Is or all T20 cricket (internationals, leagues, domestic)."""
+        if (
+            not self.ask_for_format
+            or getattr(self.multiformat, "service", None) is None
+            or (conversation_state is not None and conversation_state.pending_clarification is not None)
+            or not _STATS_QUESTION.search(message)
+        ):
+            return None
+        bare = BARE_T20.search(message)
+        if bare is None or bare.group(0).lower().startswith("all"):
+            return None
+        choices = (("T20Is only", "T20Is"), ("All T20 cricket", "all T20 cricket"))
+        state = (conversation_state or ConversationState()).model_copy(
+            update={
+                "pending_clarification": PendingClarification(
+                    kind="format",
+                    original_message=message.strip(),
+                    options=[label for label, _ in choices],
+                )
+            }
+        )
+        return ChatReply(
+            mode="clarification",
+            message=(
+                "Which T20 do you mean? T20Is are official internationals only; all T20 cricket also "
+                "counts the IPL and other leagues and domestic T20s. You can also type it (for example "
+                "\u201cT20Is and IPL\u201d)."
+            ),
+            clarification_options=[
+                ClarificationOption(label=label, message=BARE_T20.sub(phrase, message.strip(), count=1))
+                for label, phrase in choices
+            ],
+            conversation_state=state,
+        )
+
+    def _ask_for_format(
+        self,
+        message: str,
+        history: list[ChatHistoryTurn],
+        conversation_state: ConversationState | None,
+    ) -> ChatReply | None:
+        if (
+            not self.ask_for_format
+            or getattr(self.multiformat, "service", None) is None  # only ODI records are available
+            or (conversation_state is not None and conversation_state.pending_clarification is not None)
+            or names_format(message)
+            or any(turn.role == "user" and names_format(turn.content) for turn in history)
+            or not _STATS_QUESTION.search(message)
+            or self._looks_like_coaching_prompt(message)
+        ):
+            return None
+        state = (conversation_state or ConversationState()).model_copy(
+            update={
+                "pending_clarification": PendingClarification(
+                    kind="format",
+                    original_message=message.strip(),
+                    options=[label for label, _ in FORMAT_CHOICES],
+                )
+            }
+        )
+        return ChatReply(
+            mode="clarification",
+            message="Which format do you mean? Choose one below, or add it to your question (for example, \u201cin Tests\u201d).",
+            clarification_options=[
+                *(
+                    ClarificationOption(label=label, message=_with_format(message, phrase))
+                    for label, phrase in FORMAT_CHOICES
+                ),
+                ClarificationOption(label="Other / several…", message=OTHER_FORMATS),
+            ],
+            conversation_state=state,
+        )
 
     def _investigate_odi_refusal(self, message: str, reply: ChatReply) -> ChatReply:
         """When the ODI rules refuse a question, give it to the AI investigation if one is configured."""
@@ -140,6 +270,7 @@ class ChatService:
             or "Multi-format database" in reply.activity_trace
         ):
             return reply
+        report("This needs a closer look, so Gemini is searching the cricket records")
         answer = self.multiformat.investigate(
             message.strip(), "the ODI database rules could not answer this question"
         )
@@ -319,6 +450,7 @@ class ChatService:
                 conversation_state=conversation_state,
                 activity_trace=["Gemini reasoning"] if used_gemini else [],
             )
+        report("Calculating the answer from the ODI records")
         query_response = self._query(contextual_message, conversation_state)
         if query_response.clarification_question:
             pending_state = conversation_state
@@ -972,6 +1104,7 @@ class ChatService:
             f"Citations: {' | '.join(citation.label for citation in query_response.citations[:4]) or 'none'}\n\n"
             "Reply as Atlas."
         )
+        report("Writing the answer")
         generated = self.gemini_client.generate_text(prompt, prefer_complex=False)
         if not generated:
             return fallback, False
@@ -1214,3 +1347,74 @@ def standalone_metric_clarification(
             ],
         )
     return None
+
+
+FORMAT_CHOICES = (
+    ("ODIs", "in ODIs"),
+    ("Tests", "in Tests"),
+    ("T20Is", "in T20Is"),
+    ("IPL", "in the IPL"),
+    ("All T20s", "in all T20 cricket"),
+    ("All formats", "across all formats"),
+)
+# Sent by the "Other / several…" button; the reply asks the user to type formats.
+OTHER_FORMATS = "Other / several formats"
+
+_STATS_QUESTION = re.compile(
+    r"\b(?:runs?|wickets?|average|strike[ -]?rate|economy|sixes|fours|boundar\w*|dot[ -]?balls?|"
+    r"centur\w*|hundreds|fifties|dismiss\w*|scored|stats?|statistics|records?|compare|comparison|"
+    r"vs\.?|versus|matchups?|phases?|powerplay|death overs|middle overs|ducks?|innings|batting|bowling|"
+    r"most|best|highest|lowest|top)\b",
+    re.I,
+)
+
+
+def names_format(message: str) -> bool:
+    """True when the question already says which cricket it means (ODIs, Tests, IPL, women's...)."""
+    from backend.app.multiformat.chat import _ODI, detect_scope
+    from backend.app.multiformat.understanding import COMPETITIONS
+
+    return bool(
+        _ODI.search(message)
+        or detect_scope(message)
+        or any(re.search(pattern, message, re.I) for pattern, *_ in COMPETITIONS)
+        or re.search(
+            r"\b(?:tests?|t20s?|t20is?|twenty20|hundred|domestic|franchise|women|women's|womens|"
+            r"one[- ]?days?|list[ -]a|first[ -]class)\b|all[ -]formats?|across formats|every format",
+            message,
+            re.I,
+        )
+    )
+
+
+_FORMAT_WORDS = re.compile(
+    r"\b(?:tests?|t20s?|t20is?|twenty20|hundred|domestic|franchise|women|women's|womens|men|men's|mens|"
+    r"one[- ]?days?|list[ -]a|first[ -]class|odis?|internationals?|leagues?|cricket|formats?)\b",
+    re.I,
+)
+_JOINING_WORDS = re.compile(r"\b(?:and|or|both|the|in|all|across|plus|every|of|them)\b|[,&+/]", re.I)
+
+
+def only_formats(reply: str) -> bool:
+    """True for a reply that only names formats or competitions ("T20Is and IPL", "IPL, The Hundred and BBL")."""
+    from backend.app.multiformat.chat import _SCOPES
+    from backend.app.multiformat.understanding import COMPETITIONS
+
+    if not names_format(reply):
+        return False
+    rest = reply
+    for pattern, *_ in COMPETITIONS:
+        rest = re.sub(pattern, " ", rest, flags=re.I)
+    for pattern, *_ in _SCOPES:
+        rest = pattern.sub(" ", rest)
+    rest = _JOINING_WORDS.sub(" ", _FORMAT_WORDS.sub(" ", rest))
+    return not rest.strip(" .?!")
+
+
+def _with_format(question: str, phrase: str) -> str:
+    """'Compare X and Y.' + 'in Tests' -> 'Compare X and Y in Tests.'"""
+    stripped = question.strip()
+    body = stripped.rstrip(" ?.!")
+    if not re.match(r"(?:in|across)\b", phrase, re.I):
+        phrase = f"in {phrase}"
+    return f"{body} {phrase}{'?' if stripped.endswith('?') else '.'}"

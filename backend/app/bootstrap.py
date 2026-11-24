@@ -131,6 +131,7 @@ def get_services():
         gemini_client=gemini_client,
         # Only when the multi-format database has been built; ODI chat is unchanged either way.
         multiformat=multiformat_chat,
+        ask_for_format=os.getenv("CRICATLAS_ASK_FOR_FORMAT", "").lower() == "true",
     )
     workbench_service = WorkbenchService(
         repository=repository,

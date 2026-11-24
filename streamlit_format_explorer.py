@@ -22,6 +22,7 @@ from typing import Any
 import plotly.graph_objects as go
 import streamlit as st
 
+from backend.app.multiformat.categories import CATEGORIES, category, category_for
 from backend.app.multiformat.service import DeliveryFilter, MultiFormatService, player_options
 from streamlit_explorer_tables import render_numeric_table
 from streamlit_matchup_explorer import build_matchup_pitch_html
@@ -41,27 +42,6 @@ ORANGE = "#F28F3B"
 GREEN = "#7CE2B4"
 ALL_COMPETITIONS = "All competitions"
 GENDERS = {"male": "Men", "female": "Women"}
-FORMAT_ORDER = (
-    "ODI",
-    "Test",
-    "T20I",
-    "T20 domestic",
-    "The Hundred",
-    "List A domestic",
-    "First-class domestic",
-    "T20 (other international)",
-    "List A (other international)",
-    "Multi-day (other international)",
-)
-FORMAT_LABELS = {
-    "ODI": "ODI",
-    "Test": "Test",
-    "T20I": "T20I",
-    "T20 domestic": "T20 leagues & domestic (IPL, BBL, …)",
-    "The Hundred": "The Hundred",
-    "List A domestic": "List A domestic (one-day)",
-    "First-class domestic": "First-class domestic",
-}
 EXPLORER_VIEWS = ("Player Explorer", "Compare", "Matchups", "Venue Explorer")
 NOT_AVAILABLE = "not available for this format"
 
@@ -107,8 +87,11 @@ BOWLING_RANKS = {
 }
 
 
-def phase_options(fmt: str) -> dict[str, dict[str, Any]] | None:
-    """Phase labels and their filter fields, or None when phases do not apply."""
+def phase_options(fmt: str, competition: str | None = None) -> dict[str, dict[str, Any]] | None:
+    """Phase labels and their filter fields, or None when phases do not apply.
+
+    ``fmt`` is an explorer category (see backend.app.multiformat.categories).
+    """
     if fmt == "ODI":
         return _ODI_PHASES
     if fmt == "The Hundred":
@@ -122,26 +105,44 @@ def phase_options(fmt: str) -> dict[str, dict[str, Any]] | None:
 
 @dataclass(frozen=True)
 class ExplorerScope:
-    format: str = "ODI"
+    format: str = "ODI"  # an explorer category key, see backend.app.multiformat.categories
     gender: str = "male"
-    competition: str | None = None
+    competitions: tuple[str, ...] = ()  # the user's picks; empty means every competition
+    category_competitions: tuple[str, ...] = ()  # the category's competitions, used when none is picked
+
+    @property
+    def competition(self) -> str | None:
+        """The one chosen competition, or None for all or several."""
+        return self.competitions[0] if len(self.competitions) == 1 else None
 
     @property
     def original_odi(self) -> bool:
         """Men's ODIs use the approved ODI explorers over the ODI database."""
-        return self.format == "ODI" and self.gender == "male" and self.competition is None
+        return self.format == "ODI" and self.gender == "male" and not self.competitions
 
     @property
     def key(self) -> str:
-        return f"{self.format}|{self.gender}|{self.competition or ''}"
+        return f"{self.format}|{self.gender}|{'+'.join(self.competitions)}"
 
     @property
     def label(self) -> str:
-        base = f"{GENDERS[self.gender]}'s {FORMAT_LABELS.get(self.format, self.format)}"
-        return base + (f" · {self.competition}" if self.competition else "")
+        base = f"{GENDERS[self.gender]}'s {category(self.format).label}"
+        if len(self.competitions) == 1:
+            return f"{base} · {self.competitions[0]}"
+        if self.competitions:
+            return f"{base} · {len(self.competitions)} competitions"
+        return base
+
+    @property
+    def phases(self) -> dict[str, dict[str, Any]] | None:
+        return phase_options(self.format, self.competition)
 
     def filter(self, **extra: Any) -> DeliveryFilter:
-        return DeliveryFilter(format=self.format, gender=self.gender, competition=self.competition, **extra)
+        if self.competition:
+            extra.setdefault("competition", self.competition)
+        elif self.competitions or self.category_competitions:
+            extra.setdefault("competitions", self.competitions or self.category_competitions)
+        return DeliveryFilter(formats=category(self.format).formats, gender=self.gender, **extra)
 
 
 def default_db_path(root: Path) -> Path:
@@ -151,13 +152,29 @@ def default_db_path(root: Path) -> Path:
 
 # ---------------------------------------------------------------- cached reads
 @st.cache_data(show_spinner=False, ttl=3600)
-def _coverage(db: str) -> dict[str, Any]:
-    return MultiFormatService(Path(db)).coverage()
-
-
-@st.cache_data(show_spinner=False, ttl=3600)
-def _competitions(db: str, fmt: str, gender: str) -> list[dict[str, Any]]:
-    return MultiFormatService(Path(db)).competitions(format=fmt, gender=gender)
+def _category_competitions(db: str) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """(category, gender) -> its competitions, busiest first, merged across stored formats."""
+    rows = MultiFormatService(Path(db)).competitions()
+    merged: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = category_for(row["format"], row["competition"])
+        if key is None:
+            continue
+        slot = (key, row["gender"], row["competition"])
+        if slot not in merged:
+            merged[slot] = dict(row)
+            continue
+        have = merged[slot]  # e.g. a qualifier stored under two Cricsheet labels
+        for field in ("matches", "deliveries", "ll_deliveries", "line_deliveries", "shot_deliveries"):
+            have[field] = (have.get(field) or 0) + (row.get(field) or 0)
+        have["ll_pct"] = _pct(have["ll_deliveries"], have["deliveries"])
+        for field, pick in (("first_match", min), ("ll_first_match", min), ("last_match", max), ("ll_last_match", max)):
+            values = [v for v in (have.get(field), row.get(field)) if v is not None]
+            have[field] = pick(values) if values else None
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for (key, gender, _), row in merged.items():
+        grouped[(key, gender)].append(row)
+    return {k: sorted(v, key=lambda r: -r["matches"]) for k, v in grouped.items()}
 
 
 @st.cache_data(show_spinner=False, ttl=3600)
@@ -187,28 +204,45 @@ def render_scope_selector(db_path: Path) -> ExplorerScope:
         st.caption("Only men's ODIs are available on this deployment: the all-formats database is not installed.")
         return ExplorerScope()
     db = str(db_path)
-    formats = _coverage(db)["formats"]
-    present = {row["format"] for row in formats}
-    options = [f for f in FORMAT_ORDER if f in present] + sorted(present - set(FORMAT_ORDER))
-    controls = st.columns([1.3, 0.8, 1.9])
+    by_category = _category_competitions(db)
+    # Streamlit forgets a widget's value once a page stops showing it (e.g. a
+    # visit to Ask Atlas), so the last choices are kept under separate keys.
+    state = st.session_state
+    state.setdefault("explorer-gender", state.get("explorer-last-gender", "male"))
+    controls = st.columns([0.8, 1.3, 1.9])
     with controls[0]:
-        fmt = st.selectbox("Format", options, format_func=lambda f: FORMAT_LABELS.get(f, f), key="explorer-format")
-    genders = [g for g in GENDERS if any(r["format"] == fmt and r["gender"] == g for r in formats)]
+        # One Men/Women choice, shared by all four explorers.
+        gender = st.selectbox("Gender", list(GENDERS), format_func=GENDERS.get, key="explorer-gender")
+    present = {k for k, g in by_category if g == gender}
+    options = [c.key for c in CATEGORIES if c.key in present] + sorted(present - {c.key for c in CATEGORIES})
+    if state.get("explorer-format", state.get("explorer-last-format")) not in options:
+        state["explorer-format"] = options[0]  # e.g. First-class after switching to women
+    else:
+        state.setdefault("explorer-format", state.get("explorer-last-format"))
     with controls[1]:
-        gender = st.selectbox("Gender", genders, format_func=GENDERS.get, key=f"explorer-gender-{fmt}")
+        fmt = st.selectbox("Format", options, format_func=lambda f: category(f).menu_label(gender), key="explorer-format")
+    state["explorer-last-gender"], state["explorer-last-format"] = gender, fmt
     if fmt == "ODI" and gender == "male":
         with controls[2]:
             st.caption("Men's ODIs use the full ODI database: phases, control, wagon wheels and shots.")
         return ExplorerScope()
-    competitions = _competitions(db, fmt, gender)
+    competitions = by_category[(fmt, gender)]
+    names = [row["competition"] for row in competitions if row["competition"]]
     with controls[2]:
-        competition = st.selectbox(
+        # Leave empty for every competition; pick one or more to narrow it down.
+        chosen = st.multiselect(
             "Competition",
-            [ALL_COMPETITIONS, *(row["competition"] for row in competitions)],
+            names,
+            placeholder=ALL_COMPETITIONS,
             key=f"explorer-competition-{fmt}-{gender}",
         )
-    scope = ExplorerScope(fmt, gender, None if competition == ALL_COMPETITIONS else competition)
-    selected = [row for row in competitions if competition in (ALL_COMPETITIONS, row["competition"])]
+    scope = ExplorerScope(
+        fmt,
+        gender,
+        tuple(chosen),
+        tuple(names) if category(fmt).by_competition else (),
+    )
+    selected = [row for row in competitions if not chosen or row["competition"] in chosen]
     if selected:
         ll_rows = [row for row in selected if row.get("ll_deliveries")]
         ll_span = (
@@ -271,7 +305,7 @@ def _player_picker(db: str, label: str, role: str, flt: DeliveryFilter, key: str
 
 
 def _phase_select(scope: ExplorerScope, label: str, key: str) -> tuple[str, dict[str, Any]]:
-    options = phase_options(scope.format)
+    options = scope.phases
     if options is None:
         st.selectbox(label, ["All phases"], key=key, disabled=True,
                      help="Phases are defined for limited-overs cricket only.")
@@ -281,12 +315,12 @@ def _phase_select(scope: ExplorerScope, label: str, key: str) -> tuple[str, dict
 
 
 def _phase_note(scope: ExplorerScope) -> None:
-    if phase_options(scope.format) is None:
+    if scope.phases is None:
         st.caption(f"Phase filter: {NOT_AVAILABLE} — phases are defined for limited-overs cricket only.")
 
 
 def _limitations(service: MultiFormatService, scope: ExplorerScope) -> None:
-    for row in service.limitations(DeliveryFilter(format=scope.format, gender=scope.gender)):
+    for row in service.limitations(DeliveryFilter(formats=category(scope.format).formats, gender=scope.gender)):
         st.caption(f"Limitation: {row['statement']}")
 
 
@@ -374,10 +408,10 @@ def _player_metrics(stats: dict[str, Any], control: dict[str, Any] | None, role:
 
 def _phase_rows(service: MultiFormatService, player_id: str, role: str, scope: ExplorerScope) -> list[dict[str, Any]]:
     rows = []
-    for label, fields in (phase_options(scope.format) or {}).items():
+    for label, fields in (scope.phases or {}).items():
         if not fields:
             continue
-        stats = _first(service.player_stats(player_id, role, scope.filter(**fields)))
+        stats = _first(service.player_stats(player_id, role, scope.filter(**fields), combine_formats=True))
         if not stats:
             continue
         if role == "batting":
@@ -420,7 +454,7 @@ def render_player_view(service: MultiFormatService, db: str, scope: ExplorerScop
         return
     flt = scope.filter(**phase_fields)
     name = _name(service, player_id)
-    stats = _first(service.player_stats(player_id, role, flt))
+    stats = _first(service.player_stats(player_id, role, flt, combine_formats=True))
     if not stats:
         st.warning(f"No {role} evidence was found for {name} in {scope.label} ({phase_label.lower()}).")
         return
@@ -458,7 +492,7 @@ def render_player_view(service: MultiFormatService, db: str, scope: ExplorerScop
             st.info("No year-level trend is available for this player.")
 
     elif section == "Phase analysis":
-        if phase_options(scope.format) is None:
+        if scope.phases is None:
             not_available("Phase analysis", scope, "Phases are defined for limited-overs cricket only.")
             return
         rows = _phase_rows(service, player_id, role, scope)
@@ -543,7 +577,7 @@ def _render_line_length(service: MultiFormatService, player_id: str, role: str, 
 def _compare_rows(service: MultiFormatService, ids: list[str], mode: str, flt: DeliveryFilter) -> list[dict[str, Any]]:
     rows = []
     for player_id in ids:
-        stats = _first(service.player_stats(player_id, mode, flt))
+        stats = _first(service.player_stats(player_id, mode, flt, combine_formats=True))
         if not stats:
             continue
         name = _name(service, player_id)
@@ -659,14 +693,14 @@ def render_compare_view(service: MultiFormatService, db: str, scope: ExplorerSco
 
 # ---------------------------------------------------------------- matchups
 def load_matchup(service: MultiFormatService, batter: str, bowler: str, flt: DeliveryFilter) -> dict[str, Any]:
-    result = service.matchup(batter, bowler, flt)
+    result = service.matchup(batter, bowler, flt, combine_formats=True)
     stats = _first(result["by_format"])
     names = {pid: _name(service, pid) for pid in (batter, bowler)}
     page: dict[str, Any] = {"title": f"{names[batter]} vs {names[bowler]}", "supported": bool(stats and stats["balls"])}
     if not page["supported"]:
         return page
     control = service.batting_control(batter, flt, bowler_id=bowler)
-    baseline = _first(service.player_stats(batter, "batting", flt))
+    baseline = _first(service.player_stats(batter, "batting", flt, combine_formats=True))
     runs, balls, outs = stats["runs"], stats["balls"], stats["dismissals"]
     page.update({
         "summary": (
@@ -837,7 +871,7 @@ def render_venue_view(service: MultiFormatService, db: str, scope: ExplorerScope
         st.info("Choose a venue, set any filters, then press Explore venue.")
         return
 
-    phase_fields = (phase_options(scope.format) or {}).get(active["phase"], {})
+    phase_fields = (scope.phases or {}).get(active["phase"], {})
     flt = scope.filter(**phase_fields, **_year_range(active["year_start"], active["year_end"]))
     profile = service.venue_profile(
         "|".join(venues[venue]["names"]), mode, active["metric"], flt,

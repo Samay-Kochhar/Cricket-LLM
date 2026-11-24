@@ -350,12 +350,12 @@ def test_apply_updates_reply_before_rendering_any_answer(service, monkeypatch, e
     assert not app.exception
     assert rendered_leaders == ["B"]
     answers = [item.value for item in app.markdown if "ranks first" in item.value]
-    assert len(answers) == 2
+    assert len(answers) == 1, "the answer is shown once, not repeated in a card"
     assert all("B ranks first" in answer for answer in answers)
     assert app.dataframe[0].value.iloc[0, 0] == "B"
 
 
-def test_full_page_ten_match_apply_keeps_both_answers_and_chart_together(service, monkeypatch):
+def test_full_page_ten_match_apply_keeps_answer_and_chart_together(service, monkeypatch):
     analytics, repository = service
     repository.connection.execute(
         "UPDATE analytics.deliveries_v1 SET bat = CASE bat WHEN 'A' THEN 'Asif Khan' WHEN 'B' THEN 'Vriitya Aravind' ELSE bat END"
@@ -385,11 +385,11 @@ def test_full_page_ten_match_apply_keeps_both_answers_and_chart_together(service
         next(button for button in app.button if button.label == "Apply").click().run()
         assert not app.exception
         answers = [item.value for item in app.markdown if "ranks first" in item.value]
-        assert len(answers) == 2
+        assert len(answers) == 1, "the answer is shown once, not repeated in a card"
         assert all(f"{expected} ranks first" in answer for answer in answers)
         assert app.dataframe[0].value.iloc[0]["Batter"] == expected
         saved = app.session_state.messages[0]
-        assert saved["content"] == saved["reply"]["message"] == answers[0] == answers[1]
+        assert saved["content"] == saved["reply"]["message"] == answers[0]
         assert saved["reply"]["query_response"]["charts"][0]["series"][0]["label"] == expected
 
     next(button for button in app.button if button.label == "Reset").click().run()

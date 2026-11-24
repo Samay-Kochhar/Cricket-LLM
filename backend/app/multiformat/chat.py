@@ -194,6 +194,9 @@ class MultiFormatChat:
         from backend.app.multiformat.plans import UnderstandingPlan
         from backend.app.multiformat.self_check import rules_hand_off
 
+        from backend.app.services.progress import report
+
+        report("Calculating the answer from the cricket records")
         result = self._rules_answer(message)
         if result is None:
             return None
@@ -217,6 +220,9 @@ class MultiFormatChat:
 
         if self.investigator is None:
             return self._not_answered(message, reason, ["the database rules"])
+        from backend.app.services.progress import report
+
+        report("This needs a closer look, so Gemini is searching the cricket records")
         result = self.investigator.investigate(message, reason)
         if result.outcome == "answered":
             text, response = render_investigation(result)

@@ -279,7 +279,9 @@ def answer_plan(chat, question, plan):
                 batter, bowler = (
                     (players[1], players[0]) if plan.role == "bowling" else players
                 )
-                result = service.matchup(batter["player_id"], bowler["player_id"], flt)
+                result = service.matchup(
+                    batter["player_id"], bowler["player_id"], flt, label_competition_formats=True
+                )
                 t = table(
                     batter["name"] + " vs " + bowler["name"] + " — " + scope.label,
                     result["by_format"],
@@ -479,8 +481,31 @@ def answer_plan(chat, question, plan):
                     "strike_rate",
                 }
                 extreme = (min if lower else max)(v for v, _ in observed)
-                targets = ", ".join(title for v, title in observed if v == extreme)
-                summary += f" {'Lowest' if lower else 'Highest'} recorded {metric.replace('_',' ')}: {targets} ({extreme})."
+                pair = _two_way_sentence(observed, metric, lower)
+                if pair:
+                    summary += " " + pair
+                else:
+                    targets = ", ".join(title for v, title in observed if v == extreme)
+                    summary += f" {'Lowest' if lower else 'Highest'} recorded {metric.replace('_',' ')}: {targets} ({extreme})."
+        if plan.intent in {"stats", "comparison"} and players and not plan.dimensions:
+            # Each player across several formats: one row each, then the combined total.
+            for player in players:
+                own = [t for t in tables if t.title.startswith(player["name"] + " — ")]
+                if sum(len(t.rows) for t in own) < 2:
+                    continue
+                rows = execution.aggregate(
+                    service, execution.AnyOf(filters), plan.role, player["player_id"], combine_formats=True
+                )
+                t = table(player["name"] + " — combined total (" + label + ")", rows)
+                if not t:
+                    continue
+                tables.append(t)
+                metric = plan.metrics[0] if plan.metrics else None
+                if len(rows) == 1 and metric in rows[0] and rows[0][metric] is not None:
+                    value = rows[0][metric]
+                    shown = f"{value:,}" if isinstance(value, int) else value
+                    who = player["name"] + " combined" if len(players) > 1 else "Combined"
+                    summary += f" {who} across {label}: {shown} {metric.replace('_', ' ')}."
         if not tables and not summary:
             summary = "No recorded deliveries match these filters."
     # The general note always ends the collapsed evidence. Named Afghanistan
@@ -537,3 +562,28 @@ def answer_plan(chat, question, plan):
         n.title + ": " + n.detail for n in notes
     )
     return text, response, changes
+
+
+def _two_way_sentence(observed, metric, lower):
+    """'RG Sharma has a slightly higher strike rate than V Kohli in Tests: 57.06 vs 55.58.'"""
+    if len(observed) != 2:
+        return None
+    parts = [title.rsplit(" — ", 1) for _, title in observed]
+    if any(len(p) != 2 for p in parts) or parts[0][1] != parts[1][1] or parts[0][0] == parts[1][0]:
+        return None
+    scope = parts[0][1]
+    label = metric.replace("_", " ")
+    (first, _), (second, _) = parts
+    a, b = observed[0][0], observed[1][0]
+    if a == b:
+        return f"{first} and {second} have the same {label} in {scope}: {a}."
+    leader_first = (a < b) if lower else (a > b)
+    leader, other = (first, second) if leader_first else (second, first)
+    best, rest = (a, b) if leader_first else (b, a)
+    larger = max(abs(a), abs(b))
+    gap = abs(a - b) / larger if larger else 0
+    size = "slightly " if gap < 0.02 else "much " if gap >= 0.15 else ""
+    return (
+        f"{leader} has a {size}{'lower' if lower else 'higher'} {label} than {other} "
+        f"in {scope}: {best} vs {rest}."
+    )

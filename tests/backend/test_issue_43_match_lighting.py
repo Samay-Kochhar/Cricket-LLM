@@ -288,7 +288,7 @@ def test_filter_form_uses_the_same_economy_definition(repository, db) -> None:
     plan = _plan(response)
     assert plan["operation"] == "aggregate"
     assert plan["filters"] == {"bowler": "Jasprit Bumrah", "match_lighting": "day/night match"}
-    row = _table(response, "Semantic aggregate result")[0]
+    row = _table(response, "Results")[0]
     assert (row["Runs Conceded"], row["Legal Balls"], row["Economy Rate"]) == (2454, 3093, 4.76)
     assert response.summaries[0].body.startswith("In recorded day/night matches")
 
@@ -368,7 +368,7 @@ def test_follow_ups_replace_add_and_remove_the_lighting_filter(repository, db) -
         "Remove the lighting filter", history=[], conversation_state=day.conversation_state
     )
     assert _plan(removed.query_response)["filters"] == {"bowler": "Jasprit Bumrah"}
-    assert _table(removed.query_response, "Semantic aggregate result")[0]["Legal Balls"] == 1487 + 3093
+    assert _table(removed.query_response, "Results")[0]["Legal Balls"] == 1487 + 3093
 
     phase = chat.reply("Compare Bumrah's economy in powerplay versus death overs", history=[])
     narrowed = chat.reply(

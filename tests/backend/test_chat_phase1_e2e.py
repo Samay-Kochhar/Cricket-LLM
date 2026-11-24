@@ -473,8 +473,8 @@ def test_comparison_follow_up_keeps_real_rows_when_batting_average_is_undefined(
     average_index = table["columns"].index("Batting Average")
     rows_by_player = {row[player_index]: row for row in table["rows"]}
     assert rows_by_player["Virat Kohli"][average_index] == "N/A — not dismissed"
-    assert "Rohit Sharma scored more runs than Virat Kohli: 110 vs 26" in payload["message"]
-    assert "Rohit Sharma scored faster than Virat Kohli: 250 vs 100" in payload["message"]
+    assert "Rohit Sharma scored more runs than Virat Kohli by a clear margin: 110 vs 26" in payload["message"]
+    assert "Rohit Sharma scored faster than Virat Kohli by a clear margin: 250 vs 100" in payload["message"]
     assert "runs from" not in payload["message"]
 
 

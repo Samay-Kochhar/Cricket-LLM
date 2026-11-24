@@ -90,12 +90,33 @@ def test_one_player_compared_across_formats_keeps_both_scopes(chat):
     answer = chat.answer("Compare Alpha Batter IPL strike rate versus T20I strike rate")
     assert answer.query_response.status.value == "supported", answer.message
     assert len(answer.plan["players"]) == 1 and len(answer.plan["scopes"]) == 2
-    assert len(answer.query_response.tables) == 2
+    # One table per format, then the combined total across both.
+    titles = [t.title for t in answer.query_response.tables]
+    assert titles == ["A Batter — IPL", "A Batter — T20Is", "A Batter — combined total (IPL, T20Is)"]
+    assert [
+        {
+            label
+            for row in t.rows
+            for label in row[t.columns.index("format")].split(" + ")
+        }
+        for t in answer.query_response.tables
+    ] == [{"T20 leagues"}, {"T20I"}, {"T20 leagues", "T20I"}]
 
 
 def test_competition_coverage_keeps_its_conventional_gender(chat):
     assert chat.planner.read("IPL line and length data").scopes[0].gender == "male"
     assert chat.planner.read("Women's Premier League data").scopes[0].gender == "female"
+
+
+@pytest.mark.parametrize("question", [
+    "IPL line and length data",
+    "How many runs has A Batter scored against B Bowler in the IPL?",
+])
+def test_ipl_uses_league_label_in_coverage_and_matchup_tables(chat, question):
+    answer = chat.answer(question)
+    assert answer.query_response.status.value == "supported", answer.message
+    result = answer.query_response.tables[0]
+    assert {row[result.columns.index("format")] for row in result.rows} == {"T20 leagues"}
 
 
 @pytest.mark.parametrize(

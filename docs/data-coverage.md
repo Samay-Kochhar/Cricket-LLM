@@ -34,6 +34,61 @@ ODI data (2014-2025). No source records them for women's cricket, for most assoc
 matches, or for games older than these ranges. Analyses that need line or length must say
 so when a player's matches fall outside the covered period.
 
+## What counts as an ODI, T20I, List A or first-class match here
+
+CricAtlas follows the ICC's official status of each match at the time it was played.
+
+- **ODI**: only matches the ICC lists as ODIs. Every match at an ODI World Cup is an ODI,
+  including those against associate teams (e.g. England v Ireland, 2011). Outside the World
+  Cup, qualifiers included, a game is an ODI only when both teams held ODI status at the time:
+  at the 2018 World Cup Qualifier, West Indies v Scotland was an ODI but West Indies v
+  Netherlands was not, because the Netherlands had no ODI status then.
+- **List A**: one-day games between national teams without ODI status (games like West Indies v
+  Netherlands above, the World Cricket League, the CWC Challenge League) count here, with
+  domestic one-day cups and one-day tour matches against A teams.
+- **T20I**: only matches the ICC lists as T20Is. Since January 2019 (men) and July 2018 (women)
+  every T20 between ICC members is a T20I; before that both teams needed T20I status, so
+  e.g. Ireland v Namibia at the 2013 World T20 Qualifier was not a T20I.
+- **Other international T20s**: country-v-country T20s without T20I status, such as the one
+  above, have their own option so T20I totals match the official records. They are stored
+  as `T20 (other international)`.
+- **Test / First-class**: only official Tests count as Tests. The ICC Intercontinental Cup
+  (national teams, first-class but not Tests) and first-class tour matches count as First-class.
+- **First-class and List A do not include Tests and ODIs**; those are separate options. Official
+  first-class and List A career records include them, so these totals are lower by design.
+- **T20 leagues and T20 domestic**: franchise leagues (IPL, BBL, WPL, ...) are separate from
+  state, county and provincial competitions (Syed Mushtaq Ali, T20 Blast, ...). The Hundred,
+  a 100-ball game, has its own option. T20 tour warm-up matches (e.g. Pakistan in England
+  Tour Matches 2019) are in neither and do not appear in the explorers.
+
+## First-class and List A: which competitions are held
+
+First-class and List A totals here are not full careers. They cover only the competitions
+and years below, plus the national-team games described above.
+
+| Format | Gender | Competition | Matches | First | Last |
+|---|---|---|---|---|---|
+| First-class domestic | male | County Championship | 1,485 | 2014-04-06 | 2026-09-24 |
+| First-class domestic | male | Plunket Shield | 343 | 2012-10-27 | 2026-03-27 |
+| First-class domestic | male | Sheffield Shield | 227 | 2017-03-26 | 2026-10-31 |
+| First-class domestic | male | Major League Tournament | 134 | 2024-12-27 | 2026-03-28 |
+| First-class domestic | male | Bob Willis Trophy | 47 | 2020-08-01 | 2021-09-28 |
+| First-class domestic | male | Australia Tour of England - Men | 2 | 2019-08-07 | 2019-08-29 |
+| First-class domestic | male | Australia A Tour of England - Men | 2 | 2019-07-07 | 2019-07-14 |
+| First-class domestic | male | PM's XI v Pakistan - Men | 1 | 2023-12-06 | 2023-12-06 |
+| First-class domestic | male | England Lions Tour of Australia - Men | 1 | 2020-02-15 | 2020-02-15 |
+| List A domestic | male | One-Day Cup (England) | 891 | 2014-07-26 | 2026-09-20 |
+| List A domestic | male | Major Clubs Limited Over Tournament | 160 | 2024-06-10 | 2026-09-11 |
+| List A domestic | male | One-Day Cup (Australia) | 135 | 2019-09-21 | 2026-10-24 |
+| List A domestic | male | Cricket Ireland Inter-Provincial Limited Over Cup | 90 | 2016-05-02 | 2026-07-23 |
+| List A domestic | male | Australia A Tour of England - Men | 4 | 2019-06-20 | 2019-07-02 |
+| List A domestic | male | England Lions Tour of Australia - Men | 2 | 2020-02-02 | 2020-02-04 |
+| List A domestic | female | Rachael Heyhoe Flint Trophy | 189 | 2020-08-29 | 2024-09-21 |
+| List A domestic | female | ECB Women's One-Day Cup | 130 | 2025-04-23 | 2026-09-19 |
+| List A domestic | female | CG United Women's Super50 | 8 | 2022-06-17 | 2022-06-25 |
+
+Not held, among others: Ranji Trophy, Quaid-e-Azam Trophy, CSA 4-Day Series, West Indies Championship, Vijay Hazare Trophy.
+
 ## Summary by format
 
 | Format | Gender | Matches | Ball-by-ball from | Ball-by-ball to | Length from | Length to | Length % in period | Line from | Line to | Line % in period |

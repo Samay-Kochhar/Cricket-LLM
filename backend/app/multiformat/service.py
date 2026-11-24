@@ -123,6 +123,11 @@ def _clean(value: Any) -> Any:
     return None if isinstance(value, float) and math.isnan(value) else value
 
 
+def _format_column(combine: bool) -> str:
+    """The format column of a per-format summary, or every format joined into one row."""
+    return "string_agg(DISTINCT d.format, ' + ' ORDER BY d.format) AS format" if combine else "d.format"
+
+
 def _rows(
     conn: duckdb.DuckDBPyConnection, sql: str, params: list[Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -384,16 +389,20 @@ class MultiFormatService:
 
     # ------------------------------------------------------------------ stats
     def player_stats(
-        self, player_id: str, role: Role, flt: DeliveryFilter
+        self, player_id: str, role: Role, flt: DeliveryFilter, combine_formats: bool = False
     ) -> list[dict[str, Any]]:
-        """Career numbers per format and gender for the filter."""
+        """Career numbers per format and gender for the filter.
+
+        ``combine_formats`` gives one row per gender across every stored format
+        the filter covers, e.g. IPL and The Hundred together for T20 leagues.
+        """
         where, params = flt.sql()
         source, key, agg, rates = _role_parts(role)
         with self._connect() as conn:
             rows = _rows(
                 conn,
                 f"""
-                SELECT d.format, d.gender, min(d.match_date) AS first_match, max(d.match_date) AS last_match, {agg}
+                SELECT {_format_column(combine_formats)}, d.gender, min(d.match_date) AS first_match, max(d.match_date) AS last_match, {agg}
                 FROM {source}
                 WHERE d.{key} = ? AND {where}
                 GROUP BY ALL ORDER BY matches DESC
@@ -559,16 +568,20 @@ class MultiFormatService:
         }
 
     def matchup(
-        self, batter_id: str, bowler_id: str, flt: DeliveryFilter
+        self, batter_id: str, bowler_id: str, flt: DeliveryFilter, combine_formats: bool = False,
+        *, label_competition_formats: bool = False,
     ) -> dict[str, Any]:
         """Batter against bowler: totals by format and how the batter got out."""
+        from backend.app.multiformat.categories import T20_COMPETITIONS_COLUMN, label_t20_formats
+
+        competitions = f", {T20_COMPETITIONS_COLUMN}" if label_competition_formats else ""
         where, params = flt.sql()
         with self._connect() as conn:
             by_format = _rows(
                 conn,
                 f"""
-                SELECT d.format, d.gender, min(d.match_date) AS first_match, max(d.match_date) AS last_match,
-                       {_BALL_BATTING_AGG}, count(*) FILTER (d.is_bowler_wicket) AS bowler_wickets
+                SELECT {_format_column(combine_formats)}, d.gender, min(d.match_date) AS first_match, max(d.match_date) AS last_match,
+                       {_BALL_BATTING_AGG}, count(*) FILTER (d.is_bowler_wicket) AS bowler_wickets{competitions}
                 FROM analytics.deliveries d
                 WHERE d.batter_id = ? AND d.bowler_id = ? AND {where}
                 GROUP BY ALL ORDER BY balls DESC
@@ -585,6 +598,8 @@ class MultiFormatService:
                 """,
                 [batter_id, bowler_id, *params],
             )
+        if label_competition_formats:
+            label_t20_formats(by_format)
         return {
             "by_format": [_batting_rates(r) for r in by_format],
             "dismissal_kinds": dismissals,

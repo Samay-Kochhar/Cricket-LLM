@@ -47,8 +47,8 @@ def test_overall_batting_summary_uses_two_useful_contrasts_without_row_dump() ->
     )
 
     assert summary == (
-        "Virat Kohli scored more runs than Rohit Sharma: 1523 vs 1107, while "
-        "Rohit Sharma scored faster than Virat Kohli: 152.69 vs 149.9."
+        "Virat Kohli scored more runs than Rohit Sharma by a clear margin: 1523 vs 1107, while "
+        "Rohit Sharma scored faster than Virat Kohli, but only just: 152.69 vs 149.9."
     )
     assert "N/A" not in summary
     assert "balls" not in summary
@@ -78,7 +78,7 @@ def test_overall_bowling_summary_handles_lower_is_better_metrics() -> None:
     )
 
     assert summary == (
-        "Mitchell Starc took more wickets than Jasprit Bumrah: 244 vs 149, while "
+        "Mitchell Starc took more wickets than Jasprit Bumrah by a clear margin: 244 vs 149, while "
         "Jasprit Bumrah was more economical than Mitchell Starc: 4.59 vs 5.16."
     )
 
@@ -99,7 +99,7 @@ def test_opposition_summary_returns_one_clear_difference() -> None:
         )
     )
 
-    assert summary == "Against India, A was more economical than B: 4.2 vs 6.1."
+    assert summary == "Against India, A was more economical than B by a clear margin: 4.2 vs 6.1."
     assert "Calculated standout" not in summary
 
 

@@ -93,3 +93,50 @@ def test_chat_service_routes_named_formats_and_leaves_odi_alone(chat) -> None:
     assert reply.query_response.tables
     assert reply.query_response.evidence_notes[-1].title == "Afghanistan coverage"
     assert chat.answer("What is A Batter's ODI strike rate?") is None
+
+
+def test_every_named_format_is_kept(chat) -> None:
+    read = chat.planner.read
+    assert {s.label for s in read("A Batter runs in T20Is and the IPL").scopes} == {"IPL", "T20Is"}
+    assert {s.label for s in read("A Batter runs in the IPL and The Hundred").scopes} == {"IPL", "The Hundred"}
+    assert {s.label for s in read("A Batter runs in T20 and IPL both").scopes} == {"IPL", "T20 cricket"}
+    # "a hundred" is a century, not The Hundred.
+    assert [s.label for s in read("Who scored a hundred in the IPL").scopes] == ["IPL"]
+    assert [s.label for s in read("A Batter runs across all formats").scopes] == ["all formats"]
+
+
+def test_several_formats_and_plurals_are_accounted_for(chat) -> None:
+    from backend.app.multiformat.self_check import unmatched_words
+
+    for question in ("A Batter runs in T20Is and the IPL both", "A Batter runs in T20s",
+                     "A Batter runs across all formats", "A Batter runs in the IPL and T20Is combined"):
+        plan = chat.planner.read(question)
+        assert unmatched_words(question, plan, chat.planner.names) == [], question
+
+
+REAL_DB = Path(__file__).resolve().parents[2] / "data" / "cricket_all.duckdb"
+
+
+@pytest.mark.skipif(not REAL_DB.exists(), reason="the all-format records are not on this computer")
+@pytest.mark.parametrize("question", ["Virat Kohli runs in T20Is and the IPL", "Virat Kohli runs across all formats"])
+def test_several_formats_get_one_row_each_and_a_combined_total(question) -> None:
+    answer = MultiFormatChat(MultiFormatService(REAL_DB)).answer(question)
+    assert answer.query_response.status.value == "supported", answer.message
+    *parts, total = answer.query_response.tables
+    assert "combined total" in total.title and len(total.rows) == 1
+    rows = [dict(zip(t.columns, r)) for t in parts for r in t.rows]
+    combined = dict(zip(total.columns, total.rows[0]))
+    assert len(rows) >= 2
+    for field in ("runs", "balls", "matches", "dismissals"):
+        assert combined[field] == sum(r[field] for r in rows), field
+    assert f"{combined['runs']:,} runs" in answer.message
+
+
+@pytest.mark.skipif(not REAL_DB.exists(), reason="the all-format records are not on this computer")
+def test_two_players_across_formats_each_get_a_combined_total() -> None:
+    answer = MultiFormatChat(MultiFormatService(REAL_DB)).answer(
+        "compare rohit sharma and quinton de kock on batting strike rate and batting average in T20Is and ipl both."
+    )
+    titles = [t.title for t in answer.query_response.tables]
+    assert sum("combined total" in t for t in titles) == 2, titles
+    assert "RG Sharma combined across IPL, T20Is" in answer.message
