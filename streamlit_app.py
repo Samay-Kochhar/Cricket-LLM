@@ -17,6 +17,7 @@ DB_PATH = DATA_DIR / "odi_analytics.duckdb"
 LOGGER = logging.getLogger("cricatlas.streamlit")
 CHAT_INPUT_KEY = "atlas_chat_input"
 VOICE_DRAFT_KEY = "atlas_voice_draft"
+VOICE_SUGGESTIONS_KEY = "atlas_voice_suggestions"
 
 SECRET_KEYS = (
     "GEMINI_API_KEY",
@@ -372,7 +373,22 @@ def render_ranking_controls(reply_data: dict[str, Any], message_index: int) -> b
     return True
 
 
-def render_reply(reply_data: dict[str, Any], message_index: int | None = None) -> None:
+def stream_answer(text: str):
+    import re
+    import time
+
+    chunks = re.findall(r"\s*\S+\s*", text)
+    # Batch words for longer answers so rendering stays responsive.
+    batch = max(2, (len(chunks) + 39) // 40)
+    for start in range(0, len(chunks), batch):
+        if start:
+            time.sleep(0.025)
+        yield "".join(chunks[start:start + batch])
+
+
+def render_reply(
+    reply_data: dict[str, Any], message_index: int | None = None, *, stream: bool = False
+) -> None:
     from backend.app.services.chat_service import ChatReply
 
     reply = ChatReply.model_validate(reply_data)
@@ -382,7 +398,9 @@ def render_reply(reply_data: dict[str, Any], message_index: int | None = None) -
         # "Showing: players · format" says what was searched; lead with the answer instead.
         understood, display_message = display_message.split("\n", maxsplit=1)
     headline = st.empty()
-    headline.markdown(display_message)
+    stream = stream and reply.mode != "clarification" and bool(display_message.strip())
+    if not stream:
+        headline.markdown(display_message)
     if understood:
         st.caption(understood.replace("Showing: ", "Searched: ", 1))
     if reply.resolution_note:
@@ -396,6 +414,8 @@ def render_reply(reply_data: dict[str, Any], message_index: int | None = None) -
             headline.empty()
             return
         render_query_response(reply.query_response, reply.message)
+    if stream:
+        headline.container().write_stream(stream_answer(display_message))
     clarification_options = getattr(reply, "clarification_options", [])
     is_latest = message_index is not None and message_index == len(st.session_state.get("messages", [])) - 1
     if clarification_options and is_latest:
@@ -477,12 +497,24 @@ def transcribe_question(audio) -> str:
         language=os.getenv("CRICATLAS_VOICE_LANGUAGE") or None,
         beam_size=3,
         vad_filter=True,
-        hotwords=(
-            "IPL, WPL, WBBL, BBL, T20I, ODI, powerplay, death overs, "
-            "Jasprit Bumrah, Shafali Verma, Rashid Khan, Kagiso Rabada"
-        ),
     )
     return " ".join(segment.text.strip() for segment in segments).strip()
+
+
+@st.cache_resource(show_spinner=False)
+def load_transcript_catalog(signature):
+    from backend.app.multiformat.service import MultiFormatService
+    from backend.app.multiformat.transcript import TranscriptCatalog
+
+    service = MultiFormatService(Path(signature[0]))
+    with service._connect() as conn:
+        players = conn.execute(
+            "SELECT name FROM analytics.players UNION SELECT name FROM analytics.player_names ORDER BY name"
+        ).fetchall()
+        competitions = conn.execute(
+            "SELECT DISTINCT competition FROM analytics.coverage WHERE competition IS NOT NULL ORDER BY competition"
+        ).fetchall()
+    return TranscriptCatalog([name for (name,) in players], [name for (name,) in competitions])
 
 
 def read_chat_question() -> str | None:
@@ -491,6 +523,8 @@ def read_chat_question() -> str | None:
         draft = st.session_state.pop(VOICE_DRAFT_KEY, None)
         if draft:
             st.session_state[CHAT_INPUT_KEY] = draft
+        for original, options in st.session_state.get(VOICE_SUGGESTIONS_KEY, []):
+            st.caption(f"Check “{original}” in your draft. Possible spelling: {' or '.join(options)}.")
     options = {"accept_audio": True, "max_upload_size": 2} if voice_enabled else {}
     prompt = st.chat_input(
         "Ask about a player, matchup, venue, phase or metric…",
@@ -498,6 +532,8 @@ def read_chat_question() -> str | None:
         **options,
     )
     pending_prompt = st.session_state.pop("pending_prompt", None)
+    if prompt is not None or pending_prompt:
+        st.session_state.pop(VOICE_SUGGESTIONS_KEY, None)
     if voice_enabled and prompt is not None:
         if prompt.audio is not None:
             try:
@@ -510,6 +546,13 @@ def read_chat_question() -> str | None:
             if not transcript:
                 st.info("No speech was detected. Try recording again or type your question.")
                 return None
+            from streamlit_format_explorer import default_db_path
+
+            try:
+                catalog = load_transcript_catalog(_database_signature(default_db_path(ROOT)))
+                st.session_state[VOICE_SUGGESTIONS_KEY] = catalog.suggestions(transcript)
+            except Exception:
+                LOGGER.warning("Could not check voice draft spellings", exc_info=True)
             st.session_state[VOICE_DRAFT_KEY] = transcript
             st.rerun()
         prompt = prompt.text
@@ -585,6 +628,8 @@ def render_page() -> None:
                 st.session_state.messages = []
                 st.session_state.history = []
                 st.session_state.conversation_state = None
+                st.session_state.pop(VOICE_DRAFT_KEY, None)
+                st.session_state.pop(VOICE_SUGGESTIONS_KEY, None)
                 st.rerun()
         st.divider()
         st.caption("Private testing deployment")
@@ -665,10 +710,11 @@ def render_page() -> None:
                 st.session_state.pending_prompt = example
                 st.rerun()
 
+    streaming_message = st.session_state.pop("streaming_message", None)
     for message_index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             if message["role"] == "assistant" and message.get("reply"):
-                render_reply(message["reply"], message_index)
+                render_reply(message["reply"], message_index, stream=message_index == streaming_message)
             else:
                 st.markdown(message["content"])
 
@@ -720,6 +766,7 @@ def render_page() -> None:
     st.session_state.messages.append(
         {"role": "assistant", "content": reply.message, "reply": reply_data, "base_reply": reply_data}
     )
+    st.session_state.streaming_message = len(st.session_state.messages) - 1
     st.session_state.history.extend(
         [
             {"role": "user", "content": question},

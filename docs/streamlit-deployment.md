@@ -23,7 +23,9 @@ CRICATLAS_LOCAL_VOICE=1 python -m streamlit run streamlit_app.py
 
 In Ask Atlas, record a short question with the microphone in the chat box and
 submit the recording to transcribe it. The text appears in the chat box for
-review and editing before you send the question. The first recording loads
+review and editing before you send the question. Ask Atlas suggests spellings
+from its player, competition and metric catalogs when it finds a close match.
+The first recording loads
 Whisper Large v3 Turbo and downloads the model if needed. Audio is transcribed
 on the computer running Streamlit.
 
