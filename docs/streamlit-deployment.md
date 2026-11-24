@@ -13,6 +13,25 @@ conda env create -f environment.local.yml
 conda run --no-capture-output -n odi-analyst-workbench streamlit run streamlit_app.py
 ```
 
+For local voice input, install Faster Whisper in the same environment and start
+Streamlit with voice enabled (Streamlit 1.61 or later):
+
+```bash
+python -m pip install 'faster-whisper>=1.2,<2' 'av<19' 'streamlit>=1.61'
+CRICATLAS_LOCAL_VOICE=1 python -m streamlit run streamlit_app.py
+```
+
+In Ask Atlas, record a short question with the microphone in the chat box and
+submit the recording to transcribe it. The text appears in the chat box for
+review and editing before you send the question. The first recording loads
+Whisper Large v3 Turbo and downloads the model if needed. Audio is transcribed
+on the computer running Streamlit.
+
+On Apple Silicon, add `CRICATLAS_VOICE_DEVICE=mps` to use the Apple GPU with
+CTranslate2 4.9.1 or later. If the GPU model cannot start, the app uses the CPU.
+For English questions, set `CRICATLAS_VOICE_LANGUAGE=en` to skip automatic
+language detection. Leave it unset to keep automatic detection.
+
 If `odi-analyst-workbench` is already active, `streamlit run streamlit_app.py`
 is equivalent. `requirements.txt` remains the dependency source used by
 Streamlit Community Cloud; it is not a second local runtime.

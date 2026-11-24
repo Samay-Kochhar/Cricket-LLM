@@ -15,6 +15,8 @@ DATA_DIR = ROOT / "data"
 CSV_PATH = DATA_DIR / "odi_bbb-25.csv"
 DB_PATH = DATA_DIR / "odi_analytics.duckdb"
 LOGGER = logging.getLogger("cricatlas.streamlit")
+CHAT_INPUT_KEY = "atlas_chat_input"
+VOICE_DRAFT_KEY = "atlas_voice_draft"
 
 SECRET_KEYS = (
     "GEMINI_API_KEY",
@@ -456,6 +458,64 @@ def answer_with_progress(produce_reply: Any) -> Any:
     return outcome["reply"]
 
 
+@st.cache_resource(show_spinner=False)
+def load_voice_model():
+    from faster_whisper import WhisperModel
+
+    if os.getenv("CRICATLAS_VOICE_DEVICE") == "mps":
+        try:
+            return WhisperModel("turbo", device="mps", compute_type="float16")
+        except (ValueError, RuntimeError):
+            LOGGER.warning("Could not start Whisper on Apple Metal. Using CPU.", exc_info=True)
+    return WhisperModel("turbo", device="cpu", compute_type="int8")
+
+
+def transcribe_question(audio) -> str:
+    audio.seek(0)
+    segments, _ = load_voice_model().transcribe(
+        audio,
+        language=os.getenv("CRICATLAS_VOICE_LANGUAGE") or None,
+        beam_size=3,
+        vad_filter=True,
+        hotwords=(
+            "IPL, WPL, WBBL, BBL, T20I, ODI, powerplay, death overs, "
+            "Jasprit Bumrah, Shafali Verma, Rashid Khan, Kagiso Rabada"
+        ),
+    )
+    return " ".join(segment.text.strip() for segment in segments).strip()
+
+
+def read_chat_question() -> str | None:
+    voice_enabled = os.getenv("CRICATLAS_LOCAL_VOICE") == "1"
+    if voice_enabled:
+        draft = st.session_state.pop(VOICE_DRAFT_KEY, None)
+        if draft:
+            st.session_state[CHAT_INPUT_KEY] = draft
+    options = {"accept_audio": True, "max_upload_size": 2} if voice_enabled else {}
+    prompt = st.chat_input(
+        "Ask about a player, matchup, venue, phase or metric…",
+        key=CHAT_INPUT_KEY,
+        **options,
+    )
+    pending_prompt = st.session_state.pop("pending_prompt", None)
+    if voice_enabled and prompt is not None:
+        if prompt.audio is not None:
+            try:
+                with st.spinner("Turning your recording into text…"):
+                    transcript = transcribe_question(prompt.audio)
+            except Exception:
+                LOGGER.exception("Local speech transcription failed")
+                st.error("Couldn’t transcribe that recording. Try recording again or type your question.")
+                return None
+            if not transcript:
+                st.info("No speech was detected. Try recording again or type your question.")
+                return None
+            st.session_state[VOICE_DRAFT_KEY] = transcript
+            st.rerun()
+        prompt = prompt.text
+    return (prompt or pending_prompt or "").strip() or None
+
+
 def render_page() -> None:
     st.set_page_config(
         page_title="CricAtlas — Evidence-first cricket analysis",
@@ -612,9 +672,7 @@ def render_page() -> None:
             else:
                 st.markdown(message["content"])
 
-    prompt = st.chat_input("Ask about a player, matchup, venue, phase or metric…")
-    pending_prompt = st.session_state.pop("pending_prompt", None)
-    question = prompt or pending_prompt
+    question = read_chat_question()
     if not question:
         return
 
