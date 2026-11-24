@@ -7,25 +7,28 @@ from difflib import SequenceMatcher
 from backend.app.multiformat.understanding import COMPETITIONS, STOP
 from backend.app.services.metric_catalog import CATALOG
 
-_TOKEN = re.compile(r"[^\W_]+(?:['’](?!s\b)[^\W_]+)*", re.I)
+_TOKEN = re.compile(r"([^\W_]+(?:['’](?!s\b)[^\W_]+)*)(?:['’]s\b)?", re.I)
 _PLAYER_STOP = STOP | {"least", "exactly", "fewer"}
 _METRIC_TERMS = (
     "strike rate", "batting average", "bowling average", "bowling economy",
     "economy rate", "dot ball percentage", "boundary percentage", "runs",
     "wickets", "balls faced", "balls bowled", "fours", "sixes", "powerplay",
-    "death overs",
+    "death overs", "stats",
 )
-
-
 def _tokens(text):
-    return tuple(match.group().casefold().replace("’", "'") for match in _TOKEN.finditer(text))
+    return tuple(match[1].casefold().replace("’", "'") for match in _TOKEN.finditer(text))
 
 
 class TranscriptCatalog:
-    def __init__(self, players, competitions):
+    def __init__(self, players, competitions, players_in_competitions=None):
         self.exact = set()
         self.lengths = set()
         self.by_anchor = defaultdict(dict)
+        self.players_in_competitions = players_in_competitions
+        self.competition_names = {phrase: name for name in competitions if (phrase := _tokens(name))}
+        for _, label, name in COMPETITIONS:
+            if name in competitions:
+                self.competition_names[_tokens(label)] = name
         for kind, labels in (
             ("player", players),
             ("competition", (*competitions, *(label for _, label, _ in COMPETITIONS))),
@@ -85,8 +88,66 @@ class TranscriptCatalog:
                         ranked.append((score, label))
                 if ranked:
                     ranked.sort(key=lambda item: (-item[0], item[1].casefold()))
-                    original = transcript[matches[start].start():matches[start + size - 1].end()]
+                    original = transcript[matches[start].start():matches[start + size - 1].end(1)]
                     options = [label for score, label in ranked[:3] if score >= ranked[0][0] - 0.16]
                     suggestions.append((start, original, options))
                     protected.update(span)
+        if self.players_in_competitions:
+            self._suggest_scoped_names(transcript, tokens, matches, protected, suggestions)
         return [(original, options) for _, original, options in sorted(suggestions)]
+
+    def _suggest_scoped_names(self, transcript, tokens, matches, protected, suggestions):
+        competitions = set()
+        position = 0
+        competition_lengths = sorted({len(phrase) for phrase in self.competition_names}, reverse=True)
+        while position < len(tokens):
+            for size in competition_lengths:
+                name = self.competition_names.get(tokens[position:position + size])
+                if name:
+                    competitions.add(name)
+                    position += size
+                    break
+            else:
+                position += 1
+        if not competitions:
+            return
+        for start, (first, surname) in enumerate(zip(tokens, tokens[1:])):
+            if (
+                start in protected or start + 1 in protected
+                or first in _PLAYER_STOP or surname in _PLAYER_STOP
+                or not surname.isalpha() or len(surname) < 3
+            ):
+                continue
+            candidates = {
+                label for label, kind in self.by_anchor.get((2, 0, first), {}).values()
+                if kind == "player"
+            }
+            if not candidates:
+                continue
+            scoped = self.players_in_competitions(candidates, competitions)
+            if len(scoped) != 1:
+                continue
+            name = next(iter(scoped))
+            possessive = any(match.end() != match.end(1) for match in matches[start:start + 2])
+            original = transcript[matches[start].start():matches[start + 1].end()]
+            suggestions.append((start, original, [name + ("'s" if possessive else "")]))
+            protected.update((start, start + 1))
+
+            # A misplaced possessive can damage the metric immediately after
+            # the name, too. Consider only a near match before a scope phrase.
+            metric_position = start + 2
+            if (
+                metric_position in protected
+                or metric_position + 1 >= len(tokens)
+                or tokens[metric_position + 1] not in {"in", "for"}
+                or (tokens[metric_position],) in self.exact
+            ):
+                continue
+            metric = tokens[metric_position]
+            options = [
+                term for term in _METRIC_TERMS
+                if term.isalpha() and SequenceMatcher(None, metric, term).ratio() >= 0.88
+            ]
+            if len(options) == 1:
+                suggestions.append((metric_position, matches[metric_position][0], options))
+                protected.add(metric_position)

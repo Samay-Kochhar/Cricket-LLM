@@ -514,7 +514,30 @@ def load_transcript_catalog(signature):
         competitions = conn.execute(
             "SELECT DISTINCT competition FROM analytics.coverage WHERE competition IS NOT NULL ORDER BY competition"
         ).fetchall()
-    return TranscriptCatalog([name for (name,) in players], [name for (name,) in competitions])
+
+    def players_in_competitions(names, scopes):
+        with service._connect() as conn:
+            rows = conn.execute(
+                """
+                WITH names AS (
+                    SELECT name, player_id FROM analytics.player_names WHERE name IN (SELECT unnest(?))
+                    UNION
+                    SELECT name, player_id FROM analytics.players WHERE name IN (SELECT unnest(?))
+                )
+                SELECT DISTINCT n.name
+                FROM analytics.deliveries d JOIN names n
+                    ON n.player_id = d.batter_id OR n.player_id = d.bowler_id
+                WHERE d.competition IN (SELECT unnest(?))
+                """,
+                [sorted(names), sorted(names), sorted(scopes)],
+            ).fetchall()
+        return {name for (name,) in rows}
+
+    return TranscriptCatalog(
+        [name for (name,) in players],
+        [name for (name,) in competitions],
+        players_in_competitions,
+    )
 
 
 def read_chat_question() -> str | None:

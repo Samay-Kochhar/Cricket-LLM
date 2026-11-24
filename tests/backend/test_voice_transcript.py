@@ -21,3 +21,25 @@ def test_keeps_exact_names_and_competitions_even_with_similar_catalog_entries():
     assert catalog.suggestions(
         "Compare Mitchell Stark and Mitchell Starc in the IPL and WPL, minimum 20 balls."
     ) == []
+
+
+def test_uses_competition_to_suggest_a_name_when_only_the_first_name_matches():
+    def players_in_competitions(names, competitions):
+        assert competitions == {"Indian Premier League"}
+        return names & {"Dale Steyn", "Kagiso Rabada", "Rohit Sharma", "Rohit Singh"}
+
+    catalog = TranscriptCatalog(
+        ["Dale Steyn", "Dale Richards", "Kagiso Rabada", "Rohit Sharma", "Rohit Singh"],
+        ["Indian Premier League"],
+        players_in_competitions,
+    )
+    assert catalog.suggestions("Dale’s chain starts in IPL.") == [
+        ("Dale’s chain", ["Dale Steyn's"]),
+        ("starts", ["stats"]),
+    ]
+    assert catalog.suggestions("Kagiso Robot's economy in IPL.") == [
+        ("Kagiso Robot's", ["Kagiso Rabada's"])
+    ]
+    assert catalog.suggestions("Dale Richards's stats in IPL.") == []
+    assert catalog.suggestions("Rohit Murdoch's stats in IPL.") == []
+    assert catalog.suggestions("Dale's chain starts tomorrow.") == []
