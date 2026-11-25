@@ -7,6 +7,7 @@ from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 
+from backend.app.config import DEFAULT_GEMINI_PRO_MODEL
 from backend.app.cricket_analytics.canonical_meaning import (
     CanonicalMeaningResolver,
     MeaningStatus,
@@ -412,15 +413,23 @@ class SemanticQueryPlanner:
             return None
 
         resolution = language_resolution
-        used_gemini = self.gemini_client.is_configured() and not self.allow_dev_fallback
+        rules_first = isinstance(getattr(self.gemini_client, "approved_model", None), str)
+        local_outcome = (
+            language_resolution.status in {MeaningStatus.resolved, MeaningStatus.data_limitation}
+            or bool(language_resolution.clarification_options)
+        )
+        should_read_with_model = rules_first and not local_outcome or (
+            not rules_first and not self.allow_dev_fallback
+        )
+        used_gemini = self.gemini_client.is_configured() and should_read_with_model
         if used_gemini and POLICY_SOURCE not in resolution.candidate_sources:
             candidate = self._extract_meaning(question, conversation_state, trace)
             if candidate is None:
                 parse_outcome = trace.planner_attempts[-1]["parse_outcome"]
                 resolution.fallback_reason = (
-                    "unavailable_flash"
+                    "unavailable_model"
                     if parse_outcome == "unavailable"
-                    else "malformed_flash"
+                    else "malformed_model"
                 )
             if candidate is not None:
                 resolution = language_resolver.resolve_candidate(
@@ -483,7 +492,7 @@ class SemanticQueryPlanner:
         trace.normalized_plan = plan.model_dump(mode="json")
         trace.validation_result = validation.model_dump(mode="json")
         trace.operation_type = plan.operation
-        if self.gemini_client.is_configured() and not self.allow_dev_fallback:
+        if used_gemini:
             self._finalize_planner_trace(trace, repair_outcome="not_needed")
         else:
             trace.planner_outcome = {
@@ -498,8 +507,7 @@ class SemanticQueryPlanner:
         return PlannerResult(
             plan=plan,
             validation=validation,
-            used_gemini=self.gemini_client.is_configured()
-            and not self.allow_dev_fallback,
+            used_gemini=used_gemini,
         )
 
     def _extract_meaning(
@@ -514,11 +522,12 @@ class SemanticQueryPlanner:
         prompt = extraction_prompt(question, conversation_state)
         if previous is not None:
             prompt += f"\nResolve the remaining meaning uncertainty using this prior language evidence: {previous.model_dump_json()}"
-        model_name = (
-            getattr(self.gemini_client, "meaning_model", "gemini-2.5-flash")
-            if reason == MeaningCallReason.initial_extraction
-            else getattr(self.gemini_client, "complex_model", "gemini-2.5-pro")
-        )
+        model_name = getattr(self.gemini_client, "approved_model", None)
+        if not isinstance(model_name, str):
+            setting = "default_model" if reason == MeaningCallReason.initial_extraction else "complex_model"
+            model_name = getattr(self.gemini_client, setting, None)
+        if not isinstance(model_name, str):
+            model_name = DEFAULT_GEMINI_PRO_MODEL
         try:
             generator = getattr(self.gemini_client, "generate_structured", None)
             if callable(generator):

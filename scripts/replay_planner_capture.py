@@ -59,7 +59,13 @@ def replay_case(case: dict, responses: list[GeminiStructuredResult]) -> dict:
             )
         return pending.pop(0)
 
+    def historical_client(**settings):
+        # Saved captures include calls that the live rules-first app can now skip.
+        settings["approved_model"] = None
+        return GeminiClient(**settings)
+
     with (
+        patch("backend.app.bootstrap.GeminiClient", side_effect=historical_client),
         patch.object(GeminiClient, "generate_structured", side_effect=generate),
         patch.object(GeminiClient, "generate_text", return_value=None),
         # Planner replay verifies database answers; web grounding is not captured.

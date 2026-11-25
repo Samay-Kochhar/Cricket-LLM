@@ -231,7 +231,10 @@ class ChatService:
             or getattr(self.multiformat, "service", None) is None  # only ODI records are available
             or (conversation_state is not None and conversation_state.pending_clarification is not None)
             or names_format(message)
-            or any(turn.role == "user" and names_format(turn.content) for turn in history)
+            or (
+                not _WOMENS_SCOPE_CUE.search(message)
+                and any(turn.role == "user" and names_format(turn.content) for turn in history)
+            )
             or not _STATS_QUESTION.search(message)
             or self._looks_like_coaching_prompt(message)
         ):
@@ -1084,6 +1087,8 @@ class ChatService:
             return fallback, False
         if self._requires_exact_numeric_response(query_response):
             return fallback, False
+        if isinstance(getattr(self.gemini_client, "approved_model", None), str):
+            return fallback, False
 
         prompt = (
             "You are Atlas, an ODI cricket analyst assistant.\n"
@@ -1367,19 +1372,21 @@ _STATS_QUESTION = re.compile(
     r"most|best|highest|lowest|top)\b",
     re.I,
 )
+_WOMENS_SCOPE_CUE = re.compile(r"\bwomen(?:['’]?s)?\b", re.I)
 
 
 def names_format(message: str) -> bool:
-    """True when the question already says which cricket it means (ODIs, Tests, IPL, women's...)."""
+    """True when the question names a format or competition, such as ODIs or the WPL."""
     from backend.app.multiformat.chat import _ODI, detect_scope
     from backend.app.multiformat.understanding import COMPETITIONS
 
+    message = message.replace("’", "'")
     return bool(
         _ODI.search(message)
         or detect_scope(message)
         or any(re.search(pattern, message, re.I) for pattern, *_ in COMPETITIONS)
         or re.search(
-            r"\b(?:tests?|t20s?|t20is?|twenty20|hundred|domestic|franchise|women|women's|womens|"
+            r"\b(?:tests?|t20s?|t20is?|twenty20|hundred|domestic|franchise|"
             r"one[- ]?days?|list[ -]a|first[ -]class)\b|all[ -]formats?|across formats|every format",
             message,
             re.I,
@@ -1402,7 +1409,7 @@ def only_formats(reply: str) -> bool:
 
     if not names_format(reply):
         return False
-    rest = reply
+    rest = reply.replace("’", "'")
     for pattern, *_ in COMPETITIONS:
         rest = re.sub(pattern, " ", rest, flags=re.I)
     for pattern, *_ in _SCOPES:

@@ -129,9 +129,22 @@ def test_format_is_not_asked_when_already_known_or_not_needed():
 
 
 def test_names_format_recognises_formats_and_competitions():
-    for question in ("Kohli ODI runs", "Root in Tests", "Buttler T20I", "Kohli IPL", "Mandhana women's runs", "Kohli across all formats"):
+    for question in (
+        "Kohli ODI runs", "Root in Tests", "Buttler T20I", "Kohli IPL", "Mandhana WPL runs",
+        "Kohli across all formats", "Who took the most wickets in the Women’s Premier League?",
+    ):
         assert names_format(question), question
     assert not names_format(QUESTION)
+    assert not names_format("Mandhana women's runs")
+
+
+def test_unrecognized_womens_competition_does_not_use_mens_odi_records():
+    chat, answered = _chat()
+    for history in ([], [ChatHistoryTurn(role="user", content="Who took the most wickets in ODIs?")]):
+        reply = chat.reply("Who took the most wickets in the Women’s Premier Leegue?", history)
+        assert reply.mode == "clarification"
+        assert "Which format" in reply.message
+    assert not answered
 
 
 def test_progress_is_reported_only_to_a_listener():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from difflib import SequenceMatcher
 
 from backend.app.multiformat.plans import ScopePlan, UnderstandingPlan
@@ -30,6 +31,26 @@ BARE_T20 = re.compile(
     re.I,
 )
 ALL_FORMATS = re.compile(r"\ball[ -]formats?\b|\bacross formats\b|\bevery format\b", re.I)
+YEAR_BREAKDOWN = re.compile(
+    r"\b(?:by|per|each|every)\s+(?:(?:innings\s+)?phase\s+and\s+)?(?:calendar\s+)?year\b"
+    r"|\byear[ -]by[ -]year\b|\byearly\b"
+)
+PHASE_BREAKDOWN = re.compile(
+    r"\b(?:by|per|each|every|all|across|which|what)\s+"
+    r"(?:(?:calendar\s+)?year\s+and\s+)?(?:(?:the|three|innings)\s+)*phases?\b"
+    r"|\bphase[ -]by[ -]phase\b|\bphase (?:breakdown|comparison)\b"
+)
+SEASON_BREAKDOWN = re.compile(
+    r"\b(?:by|per|each|every)\s+(?:season|edition)s?\b"
+    r"|\b(?:season[ -]by[ -](?:season|year)|year[ -]by[ -]season)\b"
+    r"|\bseasonal\b|\bseason breakdown\b"
+)
+MINIMUM_BALLS = re.compile(r"\b(?:minimum|min\.?|at least)\s*(\d+)\s*(?:legal )?balls")
+PHASE_MENTIONS = {
+    "powerplay": r"\bpower[ -]?play\b",
+    "middle": r"\bmiddle(?:[ -]overs?|(?=\s*(?:[,/]|and\b|or\b)))",
+    "death": r"\b(?:death|final[ -]overs?)\b",
+}
 STOP = set(
     "what whats how who which is are was the in of for and against did does do show me give his her their to a an at on by with vs versus batting bowling record stats statistics numbers strike rate average economy economical runs wickets line length short full balls ball since from career best most highest lowest leading top data limits formats compare comparison powerplay death middle overs venue score scored has have many hit taken women womens men mens hundred test tests t20 t20i ipl bbl psl cpl wpl wbbl sa20 county championship blast fast medium pace spin left right arm leg off stump innings batter batters batsman batsmen bowler bowlers player players keeper keepers wicketkeeper fielder fielders captain finisher opener openers".split()
 )
@@ -39,6 +60,7 @@ STOP.update(
 STOP.update(
     "scoring scorers spinner spinners seamer seamers franchise franchises league leagues deliveries international internationals".split()
 )
+_NAME_STOP = STOP | set("phase phases year years yearly calendar season seasons edition breakdown".split())
 
 
 def words(s):
@@ -87,13 +109,32 @@ class NameIndex:
             )
         self.by_alias = {}
         self.surnames = {}
+        compound_surnames = defaultdict(set)
         for row in self.aliases:
             key = tuple(words(row["name"]))
             if not key or (len(key) == 1 and key[0] in STOP):
                 continue
             self.by_alias.setdefault(key, set()).add(row["player_id"])
+            _, separator, surname = row["name"].rpartition(" ")
+            parts = tuple(words(surname))
+            if separator and len(parts) > 1 and "-" in surname:
+                compound_surnames[row["player_id"]].add(parts)
             if len(key) > 1 and len(key[0]) > 3 and key[0] not in STOP:
                 self.by_alias.setdefault((key[0],), set()).add(row["player_id"])
+        # Link a known given name (or its spoken short form) to a compound
+        # surname only when both spellings already refer to the same player.
+        for row in self.aliases:
+            pid = row["player_id"]
+            if pid not in compound_surnames:
+                continue
+            key = words(row["name"])
+            if len(key) != 2 or len(key[0]) < 4 or key[0] in STOP:
+                continue
+            for surname in compound_surnames[pid]:
+                if key[1] in surname:
+                    for length in range(3, len(key[0]) + 1):
+                        alias = (key[0][:length], *surname)
+                        self.by_alias.setdefault(alias, set()).add(pid)
         for pid, p in self.players.items():
             key = words(p["name"])
             if key and key[-1] not in STOP and len(key[-1]) >= 3:
@@ -115,10 +156,10 @@ class NameIndex:
                     for j in range(i, i + size)
                 ):
                     continue
-                if size == 1 and (gram[0] in STOP or len(gram[0]) < 3):
+                if size == 1 and (gram[0] in _NAME_STOP or len(gram[0]) < 3):
                     continue
                 ids = self.by_alias.get(gram, set())
-                if not ids and size >= 2 and not any(t in STOP for t in gram):
+                if not ids and size >= 2 and not any(t in _NAME_STOP for t in gram):
                     # Full names may be stored as initials. Every given initial
                     # must agree; popularity alone never resolves a surname.
                     surname = gram[-1]
@@ -138,7 +179,7 @@ class NameIndex:
         for i in range(len(tokens) - 1):
             if i not in occupied and i + 1 not in occupied:
                 a, b = tokens[i : i + 2]
-                if a in STOP or b in STOP:
+                if a in _NAME_STOP or b in _NAME_STOP:
                     continue
                 ranked = []
                 for pid, p in self.players.items():
@@ -160,7 +201,7 @@ class NameIndex:
         for i, token in enumerate(tokens):
             if (
                 i in occupied
-                or token in STOP
+                or token in _NAME_STOP
                 or len(token) < 6
                 or not raw_tokens[i][0].isupper()
             ):
@@ -253,7 +294,7 @@ class NameIndex:
 
 # "at" phrases that name a phase, position or moment rather than a ground.
 NOT_A_VENUE = re.compile(
-    r"\bat\s+(?:the\s+)?(?:death|start|end|top|crease|close|finish|"
+    r"\bat\s+(?:the\s+)?(?:death|start|end|top|crease|close|finish|least|"
     r"(?:no\.?|number)\s*\d+|\d+(?:st|nd|rd|th)?\s+(?:wicket|down|position))\b"
 )
 
@@ -347,7 +388,8 @@ class DeterministicPlanner:
     def read(self, question):
         q = question.lower().replace("’", "'")
         p = UnderstandingPlan()
-        female = bool(re.search(r"women|\bWPL\b|\bWBBL\b", question, re.I))
+        female = bool(re.search(r"\b(?:women(?:'?s)?|female|wpl|wbbl)\b", q))
+        gender_stated = female or bool(re.search(r"\bmen(?:'?s)?\b", q))
         gender = "female" if female else "male"
         franchise = bool(re.search(r"franchise leagues?", q))
         if franchise:
@@ -418,22 +460,23 @@ class DeterministicPlanner:
         )
         if not p.scopes and not coverage:
             return None
-        if len(p.scopes) == 1 and p.scopes[0].format == "ODI" and not coverage:
+        if (
+            len(p.scopes) == 1
+            and p.scopes[0].format == "ODI"
+            and p.scopes[0].gender != "female"
+            and not coverage
+        ):
             return None
         p.intent = "coverage" if coverage else "stats"
-        if coverage and not re.search(
-            r"women|\bWPL\b|\bWBBL\b|\bmen'?s?\b", question, re.I
-        ):
+        if coverage and not gender_stated:
             for scope in p.scopes:
                 if scope.competition is None and not scope.competitions:
                     scope.gender = None
         name_question = re.sub(
-            r"\bat\s+.+?(?=\s+in\b|\s+since\b|$)", " ", question, flags=re.I
+            r"\bat\s+(?!least\b).+?(?=\s+in\b|\s+since\b|$)", " ", question, flags=re.I
         )
         p.players = [h[2] for h in self.names.spot(name_question)]
-        if p.players and not re.search(
-            r"women|\bWPL\b|\bWBBL\b|\bmen'?s?\b", question, re.I
-        ):
+        if p.players and not gender_stated:
             for scope in p.scopes:
                 scope.gender = None
         if (
@@ -479,7 +522,7 @@ class DeterministicPlanner:
         )
         explicit_bat = bool(
             re.search(
-                r"\bbat(?:ting|smen|ters?)?\b|with the bat|scor(?:e|ed|ing)|\bruns\b|\bsixes\b",
+                r"\bbat(?:ting|smen|ters?)?\b|with the bat|scor(?:e|ed|ing)|\bsixes\b",
                 q,
             )
         )
@@ -494,7 +537,10 @@ class DeterministicPlanner:
             if explicit_bowl and not against_type and not explicit_bat
             else "batting"
         )
-        if p.players and not explicit_bat and not explicit_bowl and not against_type:
+        if (
+            p.players and not explicit_bat and not explicit_bowl and not against_type
+            and not re.search(r"\bruns?\b", q)
+        ):
             # Only a clear specialist bowler (or all named players being one)
             # turns an unqualified metric into a bowling question; all-rounders
             # default to batting, which the interpretation line states.
@@ -504,7 +550,7 @@ class DeterministicPlanner:
             (r"strike rates?", "strike_rate"),
             (r"averages?", "average"),
             (r"econom", "economy"),
-            (r"\bruns?\b", "runs"),
+            (r"\bruns?\b", "runs_conceded" if p.role == "bowling" else "runs"),
             (r"wicket|dismissed", "wickets"),
             (r"dot", "dot_ball_pct"),
             (r"\bsixes\b", "sixes"),
@@ -543,11 +589,11 @@ class DeterministicPlanner:
         if years:
             if re.search(r"since|from|after", q) and len(years) == 1:
                 p.year_from = years[0] + int(bool(re.search(r"after", q)))
-            elif len(years) == 2 and re.search(r"between|\d{4}\s*(?:to|[-–])", q):
+            elif len(years) == 2 and re.search(r"between|\d{4}\s*(?:to|through|[-–])", q):
                 p.year_from, p.year_to = min(years), max(years)
             else:
                 p.years = sorted(set(years))
-        sample = re.search(r"(?:minimum|min\.?|at least)\s*(\d+)\s*(?:legal )?balls", q)
+        sample = MINIMUM_BALLS.search(q)
         if sample:
             p.min_balls = int(sample[1])
         top = re.search(r"top\s+(\d+)", q)
@@ -557,13 +603,15 @@ class DeterministicPlanner:
             p.descending = False
         if re.search(r"highest", q):
             p.descending = True
-        for phase, pattern in [
-            ("powerplay", r"powerplay|power play"),
-            ("middle", r"middle overs"),
-            ("death", r"death|final overs"),
-        ]:
-            if re.search(pattern, q):
-                p.phase = phase
+        if YEAR_BREAKDOWN.search(q):
+            p.dimensions.append("year")
+        phases = [phase for phase, pattern in PHASE_MENTIONS.items() if re.search(pattern, q)]
+        if PHASE_BREAKDOWN.search(q) or len(phases) == len(PHASE_MENTIONS):
+            p.dimensions.append("phase")
+        if len(phases) == 1:
+            p.phase = phases[0]
+        elif len(phases) == 2:
+            p.unsupported.append("a selection of two phases")
         overs = re.search(r"overs?\s+(\d+)\s*[-–to]+\s*(\d+)", q)
         if overs:
             p.over_from, p.over_to = int(overs[1]), int(overs[2])
@@ -751,8 +799,8 @@ class DeterministicPlanner:
             p.unsupported.append(
                 "relative date, innings/match minimum or opening-position qualifier"
             )
-        if p.phase and any(
-            s.format in {"Test", "First-class domestic"} for s in p.scopes
+        if (p.phase or "phase" in p.dimensions) and any(
+            {"Test", "First-class domestic"} & {s.format, *s.formats} for s in p.scopes
         ):
             p.unsupported.append("limited-overs phase in first-class cricket")
         if re.search(r"\bpitch(?:es|ing)?\b", q) and not re.search(r"short.pitched", q):

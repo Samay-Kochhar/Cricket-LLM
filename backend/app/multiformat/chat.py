@@ -187,6 +187,7 @@ class MultiFormatChat:
         self.service = service
         self.planner = DeterministicPlanner(service)
         self.reader = planner or self.planner
+        self.fallback_reader = None
         self.investigator = investigator
         self.backlog = backlog if backlog is not None else getattr(investigator, "backlog", None)
 
@@ -206,6 +207,15 @@ class MultiFormatChat:
         )
         if hand_off is None:
             return _with_path(result, "rules")
+        if self.fallback_reader is not None and not result.clarification:
+            reread = self._rules_answer(message, reader=self.fallback_reader)
+            if reread is not None:
+                remaining = rules_hand_off(
+                    message, UnderstandingPlan.model_validate(reread.plan), reread.query_response,
+                    self.planner.names, reread.message,
+                )
+                if remaining is None:
+                    return _with_path(reread, "model_reading")
         if self.investigator is not None:
             return self.investigate(message, hand_off.reason)
         if result.query_response.status.value == "unsupported":
@@ -251,18 +261,19 @@ class MultiFormatChat:
         if self.backlog is not None:
             self.backlog.add(message, reason, [{"path": tried}], path="database rules")
 
-    def _rules_answer(self, message: str) -> MultiFormatAnswer | None:
+    def _rules_answer(self, message: str, *, reader=None) -> MultiFormatAnswer | None:
         from backend.app.multiformat.answers import answer_plan
         from backend.app.multiformat.plans import UnderstandingPlan
 
-        raw = self.reader.read(message)
+        reader = self.reader if reader is None else reader
+        raw = reader.read(message)
         if raw is None:
             return None
         plan = UnderstandingPlan.model_validate(raw)
         text, response, changes = answer_plan(self, message, plan)
         reading_note = (
-            self.reader.diagnostic(message)
-            if hasattr(self.reader, "diagnostic")
+            reader.diagnostic(message)
+            if hasattr(reader, "diagnostic")
             else None
         )
         if reading_note:
@@ -289,9 +300,12 @@ def _with_path(result: MultiFormatAnswer, path: str, reason: str = "") -> MultiF
     from backend.app.domain.evidence_models import EvidenceNote
     from backend.app.multiformat.investigation import PATH_TITLE, RULES_PATH
 
-    detail = RULES_PATH if path == "rules" else (
-        f"Not answered — {reason}. No AI investigation is configured, so this question was saved as a case to improve."
-    )
+    if path == "rules":
+        detail = RULES_PATH
+    elif path == "model_reading":
+        detail = "Gemini Pro read the question. The database calculated the answer."
+    else:
+        detail = f"Not answered — {reason}. No AI investigation is configured, so this question was saved as a case to improve."
     result.query_response.evidence_notes.insert(0, EvidenceNote(title=PATH_TITLE, detail=detail))
     head, marker, tail = result.message.partition("\n\nEvidence & limitations\n")
     if marker:

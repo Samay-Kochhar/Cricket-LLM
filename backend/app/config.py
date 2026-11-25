@@ -1,8 +1,38 @@
 from __future__ import annotations
 
+import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
+
+
+DEFAULT_GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
+LOGGER = logging.getLogger(__name__)
+_PRO_MODEL = re.compile(r"gemini-\d+(?:\.\d+)?-pro(?:-[a-z0-9]+)*")
+_DISABLED = {"", "off", "false", "none", "0", "no"}
+
+
+def _gemini_pro_model() -> str:
+    configured = os.getenv("GEMINI_PRO_MODEL", DEFAULT_GEMINI_PRO_MODEL).strip()
+    if not _PRO_MODEL.fullmatch(configured) or "flash" in configured:
+        LOGGER.warning("GEMINI_PRO_MODEL must name a Gemini Pro model. Using %s.", DEFAULT_GEMINI_PRO_MODEL)
+        configured = DEFAULT_GEMINI_PRO_MODEL
+    for key in (
+        "GEMINI_DEFAULT_MODEL", "GEMINI_COMPLEX_MODEL",
+        "MULTIFORMAT_PLANNER_MODEL", "MULTIFORMAT_INVESTIGATION_MODEL",
+    ):
+        value = os.getenv(key, "").strip()
+        if value.lower() not in _DISABLED and value != configured:
+            LOGGER.warning("Ignoring model selection in %s. Live requests use %s.", key, configured)
+    return configured
+
+
+def _model_feature_enabled(key: str, legacy_key: str, *, default: bool) -> bool:
+    value = os.getenv(key)
+    if value is None:
+        value = os.getenv(legacy_key)
+    return default if value is None else value.strip().lower() not in _DISABLED
 
 
 def _load_repo_env(root: Path) -> None:
@@ -45,8 +75,9 @@ class AppConfig:
     app_env: str
     duckdb_path: Path
     gemini_api_key: str | None
-    gemini_default_model: str
-    gemini_complex_model: str
+    gemini_pro_model: str
+    multiformat_planner_enabled: bool
+    multiformat_investigation_enabled: bool
     use_semantic_analytics_v2: bool
     semantic_v2_dev_fallback: bool
 
@@ -65,8 +96,13 @@ class AppConfig:
             app_env=app_env,
             duckdb_path=_resolve_duckdb_path(root),
             gemini_api_key=os.getenv("GEMINI_API_KEY"),
-            gemini_default_model=os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-pro"),
-            gemini_complex_model=os.getenv("GEMINI_COMPLEX_MODEL", "gemini-2.5-pro"),
-            use_semantic_analytics_v2=os.getenv("USE_SEMANTIC_ANALYTICS_V2", "false").lower() in {"1", "true", "yes", "on"},
+            gemini_pro_model=_gemini_pro_model(),
+            multiformat_planner_enabled=_model_feature_enabled(
+                "MULTIFORMAT_PLANNER_ENABLED", "MULTIFORMAT_PLANNER_MODEL", default=False
+            ),
+            multiformat_investigation_enabled=_model_feature_enabled(
+                "MULTIFORMAT_INVESTIGATION_ENABLED", "MULTIFORMAT_INVESTIGATION_MODEL", default=True
+            ),
+            use_semantic_analytics_v2=os.getenv("USE_SEMANTIC_ANALYTICS_V2", "true").lower() in {"1", "true", "yes", "on"},
             semantic_v2_dev_fallback=semantic_v2_dev_fallback,
         )

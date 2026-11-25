@@ -18,7 +18,14 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 
 from backend.app.multiformat.plans import UnderstandingPlan
-from backend.app.multiformat.understanding import words
+from backend.app.multiformat.understanding import (
+    MINIMUM_BALLS,
+    PHASE_BREAKDOWN,
+    PHASE_MENTIONS,
+    SEASON_BREAKDOWN,
+    YEAR_BREAKDOWN,
+    words,
+)
 
 # Words that carry no cricket filter of their own.
 FUNCTION_WORDS = set(
@@ -45,7 +52,7 @@ INTERPRETED_WORDS = set(
     runs run scored score scores scoring scorer scorers wickets wicket strike rate rates average averages
     economy economical econ dot dots ball balls deliveries delivery faced face faces facing played play
     plays playing sixes fours dismissed dismiss dismisses dismissing got gets out taken take took
-    conceded concede conceding career record records stats stat statistics numbers figures overall total
+    conceded concede conceding career record records stats stat statistics numbers figures overall total totals
     best highest most top lowest leading fewest fastest quickest slowest worst minimum min least
     compare comparison compared versus vs v against better more often frequent frequently across every
     powerplay power play middle death final overs over first last
@@ -147,6 +154,13 @@ def unmatched_words(question: str, plan: UnderstandingPlan, names) -> list[str]:
         known |= set(words(plan.opponent))
     if plan.over_from or plan.over_to:
         known |= NUMBER_WORDS
+    if "phase" in plan.dimensions:
+        known |= {"phase", "phases", "innings", "three", "per"}
+    if "year" in plan.dimensions:
+        known |= {"calendar", "yearly", "per", "through"}
+    sample = MINIMUM_BALLS.search(question.lower())
+    if sample and plan.role == "bowling" and int(sample[1]) == plan.min_balls:
+        known.add("legal")
     if len(plan.scopes) > 1:
         known |= MULTI_SCOPE_WORDS  # "T20Is and the IPL both", "combined"
     if plan.intent == "venue":
@@ -170,15 +184,22 @@ def rules_hand_off(question: str, plan: UnderstandingPlan, response, names, mess
     # condition/grouping that the plan cannot represent.
     q = question.lower()
     for pattern, reason in [
-        (r"\b(?:after|before)\s+(?:the\s+)?(?:powerplay|power play|middle overs|death overs)\b",
+        (r"\b(?:after|before)\s+(?:the\s+)?(?:power[ -]?play|middle[ -]overs?|death(?:[ -]overs?)?|final[ -]overs?)\b",
          "a condition relative to a phase"),
         (r"\b(?:first|last)\s+(?:legal\s+)?(?:ball|delivery)\b",
          "a specific delivery position"),
-        (r"\b(?:by|per|each)\s+(?:year|season|edition)\b|\b(?:year|season)[ -]by[ -](?:year|season)\b",
-         "a breakdown by year or season"),
     ]:
         if re.search(pattern, q) and plan.intent != "coverage":
             return HandOff("the database rules do not handle " + reason)
+    if SEASON_BREAKDOWN.search(q):
+        return HandOff("the database rules do not handle a breakdown by competition season")
+    if YEAR_BREAKDOWN.search(q) and "year" not in plan.dimensions:
+        return HandOff("the database rules did not group the results by calendar year")
+    named_phases = sum(bool(re.search(pattern, q)) for pattern in PHASE_MENTIONS.values())
+    if (PHASE_BREAKDOWN.search(q) or named_phases == 3) and "phase" not in plan.dimensions:
+        return HandOff("the database rules did not group the results by innings phase")
+    if named_phases == 2:
+        return HandOff("the database rules do not handle a selection of two phases")
     leftovers = unmatched_words(question, plan, names)
     if leftovers:
         return HandOff(

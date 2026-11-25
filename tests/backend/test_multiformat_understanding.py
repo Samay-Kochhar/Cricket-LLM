@@ -71,8 +71,8 @@ def test_ranking_minimum_is_enforced(chat):
 def test_zero_based_over_phase_boundaries(tmp_path,fmt,phase,expected):
     c=duckdb.connect()
     c.execute('CREATE SCHEMA analytics')
-    c.execute('CREATE TABLE analytics.deliveries(format VARCHAR,over_no INTEGER,legal_ball_in_over INTEGER)')
-    c.executemany('INSERT INTO analytics.deliveries VALUES (?, ?, 1)',[(fmt,n) for n in [0,5,6,14,15,19,39,40,49]])
+    c.execute('CREATE TABLE analytics.deliveries(format VARCHAR,over_no INTEGER,legal_ball_in_over INTEGER,is_super_over BOOLEAN)')
+    c.executemany('INSERT INTO analytics.deliveries VALUES (?, ?, 1, FALSE)',[(fmt,n) for n in [0,5,6,14,15,19,39,40,49]])
     where,params=DeliveryFilter(phase=phase).sql()
     got=[r[0] for r in c.execute(f'SELECT over_no FROM analytics.deliveries d WHERE {where}',params).fetchall()]
     # Boundaries apply to valid scheduled overs of the chosen format.
@@ -82,8 +82,8 @@ def test_zero_based_over_phase_boundaries(tmp_path,fmt,phase,expected):
 @pytest.mark.parametrize('phase,expected',[('powerplay',[25]),('middle',[26,75]),('death',[76,100])])
 def test_hundred_uses_five_ball_sets(phase,expected):
     c=duckdb.connect()
-    c.execute('CREATE TABLE balls(format VARCHAR,over_no INTEGER,legal_ball_in_over INTEGER,n INTEGER)')
-    c.executemany('INSERT INTO balls VALUES (?, ?, ?, ?)',[('The Hundred',(n-1)//5,(n-1)%5+1,n) for n in [25,26,75,76,100]])
+    c.execute('CREATE TABLE balls(format VARCHAR,over_no INTEGER,legal_ball_in_over INTEGER,n INTEGER,is_super_over BOOLEAN)')
+    c.executemany('INSERT INTO balls VALUES (?, ?, ?, ?, FALSE)',[('The Hundred',(n-1)//5,(n-1)%5+1,n) for n in [25,26,75,76,100]])
     where,params=DeliveryFilter(phase=phase).sql()
     assert [r[0] for r in c.execute(f'SELECT n FROM balls d WHERE {where}',params).fetchall()]==expected
 
@@ -154,7 +154,7 @@ def test_hundred_wide_after_powerplay_is_not_in_powerplay():
     # Stored count is legal balls completed in this five-ball set: zero before
     # its first legal delivery. This wide belongs to ball 26, after the PP.
     c=duckdb.connect()
-    c.execute("CREATE TABLE balls AS SELECT 'The Hundred' format,5 over_no,0 legal_ball_in_over")
+    c.execute("CREATE TABLE balls AS SELECT 'The Hundred' format,5 over_no,0 legal_ball_in_over,FALSE is_super_over")
     where,params=DeliveryFilter(phase='powerplay').sql()
     assert c.execute(f'SELECT count(*) FROM balls d WHERE {where}',params).fetchone()[0]==0
 

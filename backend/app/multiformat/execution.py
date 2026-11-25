@@ -7,7 +7,8 @@ from backend.app.multiformat.service import (
     _rows,
     _role_parts,
     _BALL_BATTING_AGG,
-    _batting_rates,
+    PHASE_SQL,
+    PHASES,
 )
 
 
@@ -33,13 +34,13 @@ class AnyOf:
         return getattr(self.filters[0], name)
 
 
-def coverage(service, flt):
+def coverage(service, flt, by_year=False):
     where, params = flt.sql()
-    dims = (
-        "d.format,d.gender,d.competition,d.year"
-        if flt.competition or flt.competitions
-        else "d.format,d.gender"
-    )
+    dims = "d.format,d.gender"
+    if flt.competition or flt.competitions:
+        dims += ",d.competition"
+    if by_year or flt.competition or flt.competitions:
+        dims += ",d.year"
     with service._connect() as c:
         rows = _rows(
             c,
@@ -69,6 +70,7 @@ def aggregate(
     limit=10,
     descending=None,
     combine_formats=False,
+    periods=(),
 ):
     where, params = flt.sql()
     # Career and scope totals include own non-striker dismissals. Per-ball
@@ -94,8 +96,15 @@ def aggregate(
     elif combine_formats:
         # One row across every format in the filter, e.g. "T20I + T20 domestic".
         groups = ["string_agg(DISTINCT d.format, ' + ' ORDER BY d.format) AS format", "d.gender"]
-    else:
+    elif not periods:
         groups = ["d.format", "d.gender"]
+    if periods:
+        if not set(periods) <= {"year", "phase"}:
+            raise ValueError("Invalid period")
+        for period in periods:
+            expression = PHASE_SQL if period == "phase" else "d.year"
+            groups.append(f"({expression}) AS {period}")
+            where += f" AND ({expression}) IS NOT NULL"
     if player_id:
         where += f" AND d.{key} = ?"
         params.append(player_id)
@@ -110,7 +119,7 @@ def aggregate(
     with service._connect() as c:
         competitions = (
             f", {T20_COMPETITIONS_COLUMN}"
-            if not ranking and dimension in {None, "format"}
+            if not ranking and not periods and dimension in {None, "format"}
             else ""
         )
         rows = _rows(
@@ -125,6 +134,11 @@ def aggregate(
             r["delivery_pct"] = (
                 round(100 * r["delivery_rows"] / total, 2) if total else None
             )
+    def period_key(row):
+        return tuple(
+            PHASES.index(row[p]) if p == "phase" else row[p] for p in periods
+        )
+
     if ranking:
         rows = [
             r for r in rows if r["balls"] >= min_balls and r.get(metric) is not None
@@ -137,9 +151,22 @@ def aggregate(
             )
         )
         rows.sort(
-            key=lambda r: ((-r[metric] if desc else r[metric]), r.get("name", ""))
+            key=lambda r: (
+                period_key(r), -r[metric] if desc else r[metric], r["name"], r["player_id"]
+            )
         )
-        rows = rows[:limit]
+        if not periods:
+            return rows[:limit]
+        counts = {}
+        ranked = []
+        for row in rows:
+            key = period_key(row)
+            if counts.get(key, 0) < limit:
+                ranked.append(row)
+                counts[key] = counts.get(key, 0) + 1
+        return ranked
+    elif periods:
+        rows.sort(key=period_key)
     else:
         rows.sort(key=lambda r: -r["balls"])
     return rows

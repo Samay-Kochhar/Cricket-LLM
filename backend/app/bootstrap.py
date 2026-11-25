@@ -31,8 +31,9 @@ def get_services():
     )
     gemini_client = GeminiClient(
         api_key=config.gemini_api_key,
-        default_model=config.gemini_default_model,
-        complex_model=config.gemini_complex_model,
+        default_model=config.gemini_pro_model,
+        complex_model=config.gemini_pro_model,
+        approved_model=config.gemini_pro_model,
     )
     query_interpreter = QueryInterpreter(
         repository=repository,
@@ -63,18 +64,14 @@ def get_services():
                 semantic_response, grounded_notes, grounded_citations, follow_ups
             )
 
-        interpreted = query_interpreter.interpret(question)
-        response = analytics_service.answer_route(question, interpreted.route)
-        grounded_notes, grounded_citations = grounded_context.gather(question, response)
-        query_class = QueryClass(response.interpretation.query_class)
-        follow_ups = suggest_follow_ups(query_class)
-        return answer_composer.compose(
-            response, grounded_notes, grounded_citations, follow_ups
-        )
+        return legacy_query_handler(question)
 
     def legacy_query_handler(question: str):
-        interpreted = query_interpreter.interpret(question)
-        response = analytics_service.answer_route(question, interpreted.route)
+        response = analytics_service.answer_question(question)
+        if response.status.value == "unsupported" and not response.clarification_question:
+            interpreted = query_interpreter.interpret(question)
+            if interpreted.used_ai:
+                response = analytics_service.answer_route(question, interpreted.route)
         grounded_notes, grounded_citations = grounded_context.gather(question, response)
         query_class = QueryClass(response.interpretation.query_class)
         follow_ups = suggest_follow_ups(query_class)
@@ -91,13 +88,12 @@ def get_services():
         if multiformat_service.db_path.exists()
         else UnavailableMultiFormatChat()
     )
-    reading_model = os.getenv("MULTIFORMAT_PLANNER_MODEL")
-    if isinstance(multiformat_chat, MultiFormatChat) and reading_model:
+    if isinstance(multiformat_chat, MultiFormatChat) and config.multiformat_planner_enabled:
         from backend.app.multiformat.model_planner import GeminiPlanner
 
-        multiformat_chat.reader = GeminiPlanner(
+        multiformat_chat.fallback_reader = GeminiPlanner(
             gemini_client,
-            reading_model,
+            config.gemini_pro_model,
             multiformat_chat.planner,
             multiformat_service.db_path.parent / "planner_cache",
             offline=os.getenv("MULTIFORMAT_PLANNER_OFFLINE", "false").lower() == "true",
@@ -108,8 +104,12 @@ def get_services():
         multiformat_chat.backlog = UnansweredBacklog(
             Path(os.getenv("UNANSWERED_BACKLOG_PATH", str(multiformat_service.db_path.parent / "unanswered_questions.jsonl")))
         )
-        investigation_model = os.getenv("MULTIFORMAT_INVESTIGATION_MODEL", "").strip()
-        if isinstance(multiformat_chat, MultiFormatChat) and investigation_model and investigation_model.lower() not in {"off", "false", "none"}:
+        investigation_offline = os.getenv("MULTIFORMAT_INVESTIGATION_OFFLINE", "false").lower() == "true"
+        if (
+            isinstance(multiformat_chat, MultiFormatChat)
+            and config.multiformat_investigation_enabled
+            and (gemini_client.is_configured() or investigation_offline)
+        ):
             from backend.app.multiformat.investigation import GeminiToolModel, Investigator, ReadOnlyDatabase
             from backend.app.multiformat.investigation_knowledge import build_knowledge_pack
 
@@ -117,9 +117,9 @@ def get_services():
             multiformat_chat.investigator = Investigator(
                 GeminiToolModel(
                     config.gemini_api_key,
-                    investigation_model,
+                    config.gemini_pro_model,
                     multiformat_service.db_path.parent / "investigation_cache",
-                    offline=os.getenv("MULTIFORMAT_INVESTIGATION_OFFLINE", "false").lower() == "true",
+                    offline=investigation_offline,
                 ),
                 ReadOnlyDatabase(multiformat_service.db_path, odi_db),
                 build_knowledge_pack(multiformat_service.db_path, odi_db),

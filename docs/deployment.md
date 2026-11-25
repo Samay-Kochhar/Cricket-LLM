@@ -25,8 +25,7 @@ The compose stack does three things:
 - `APP_ENV`: app mode, usually `development`
 - `DUCKDB_PATH`: backend path to the generated DuckDB file
 - `GEMINI_API_KEY`: optional Gemini API key for grounded external context
-- `GEMINI_DEFAULT_MODEL`: default Gemini model for interpretation and concise narrative; defaults to `gemini-2.5-pro`
-- `GEMINI_COMPLEX_MODEL`: higher-reasoning Gemini model for harder questions; defaults to `gemini-2.5-pro`
+- `GEMINI_PRO_MODEL` selects the Pro model for all live Gemini calls. It defaults to `gemini-3.1-pro-preview`. The app logs a warning when an older model setting disagrees.
 - `BACKEND_INTERNAL_URL`: the one internal URL the Next.js `/api` proxy uses to reach the CricAtlas API (local default `http://127.0.0.1:8000`, `http://backend:8000` in Compose)
 - `NEXT_PUBLIC_API_BASE_URL`: optional explicit public backend for browser calls; leave blank for same-origin proxy mode
 

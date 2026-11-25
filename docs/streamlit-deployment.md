@@ -23,11 +23,11 @@ CRICATLAS_LOCAL_VOICE=1 python -m streamlit run streamlit_app.py
 
 In Ask Atlas, record a short question with the microphone in the chat box and
 submit the recording to transcribe it. The text appears in the chat box for
-review and editing before you send the question. Ask Atlas suggests spellings
-from its player, competition and metric catalogs when it finds a close match.
-The first recording loads
-Whisper Large v3 Turbo and downloads the model if needed. Audio is transcribed
-on the computer running Streamlit.
+review and editing before you send the question. Ask Atlas uses its local cricket
+records to correct clear name and cricket-term matches. The draft lists changes
+and shows choices when a match is uncertain. The first recording loads Whisper
+Large v3 Turbo and downloads the model if needed. Audio is transcribed on the
+computer running Streamlit.
 
 On Apple Silicon, add `CRICATLAS_VOICE_DEVICE=mps` to use the Apple GPU with
 CTranslate2 4.9.1 or later. If the GPU model cannot start, the app uses the CPU.
@@ -116,8 +116,10 @@ for the approved men's ODI pages while the two versions are checked separately.
 When a prepared file appears or changes, the app refreshes its saved services
 using the file location, modification time and size.
 
-The default chat uses database rules. `MULTIFORMAT_INVESTIGATION_MODEL` enables
-AI investigation for questions those rules cannot answer. AI requests use a
+Chat uses database rules first. When a Gemini key is configured, unanswered
+questions can go to AI investigation. It uses the same `GEMINI_PRO_MODEL`
+as the rest of the app. Set `MULTIFORMAT_INVESTIGATION_ENABLED=false` to
+turn investigation off. AI requests use a
 45-second request timeout and a two-minute investigation budget; rate-limit
 errors return promptly instead of triggering repeated waits. Offline captures
 can be replayed with `MULTIFORMAT_INVESTIGATION_OFFLINE=true`.

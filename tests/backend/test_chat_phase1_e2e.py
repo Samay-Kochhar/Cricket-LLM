@@ -62,6 +62,17 @@ def test_chat_path_answers_phase1_question_shapes(
     assert "ON_DRIVE" not in str(payload)
 
 
+def test_short_ground_name_preserves_the_venue_filter(client: TestClient) -> None:
+    reply = client.post(
+        "/api/chat",
+        json={"message": "What is Trent Boult’s bowling economy at Eden Park in ODIs?", "history": []},
+    ).json()
+    result = reply["query_response"]
+    assert result["status"] == "supported"
+    assert result["interpretation"]["filters"]["venue"] == "Eden Park, Auckland"
+    assert result["tables"][0]["rows"][0][1:4] == [5.25, 280, 320]
+
+
 def test_chat_named_batter_scoring_by_line_keeps_batter_perspective(
     client: TestClient,
 ) -> None:

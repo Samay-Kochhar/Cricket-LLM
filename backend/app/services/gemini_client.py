@@ -50,12 +50,14 @@ class GeminiClient:
     complex_model: str
     api_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     timeout_seconds: float = 20.0
-    meaning_model: str = "gemini-2.5-flash"
+    approved_model: str | None = None
 
     def is_configured(self) -> bool:
         return bool(self.api_key)
 
     def choose_model(self, question: str) -> GeminiSelection:
+        if self.approved_model:
+            return GeminiSelection(self.approved_model, "Configured Gemini Pro model")
         lowered = question.lower()
         is_complex = any(token in lowered for token in ("compare", "trend", "versus", "creative", "correlation"))
         if is_complex:
@@ -70,8 +72,10 @@ class GeminiClient:
         payload = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "tools": [{"google_search": {}}],
-            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 240},
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1024},
         }
+        if self.approved_model and selection.model_name.startswith("gemini-3"):
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
 
         try:
             response = httpx.post(
@@ -90,11 +94,13 @@ class GeminiClient:
         if not self.is_configured():
             return None
 
-        model_name = self.complex_model if prefer_complex else self.default_model
+        model_name = self.approved_model or (self.complex_model if prefer_complex else self.default_model)
         payload = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 360},
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 1024},
         }
+        if self.approved_model and model_name.startswith("gemini-3"):
+            payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": "low"}
 
         try:
             response = httpx.post(
@@ -136,7 +142,9 @@ class GeminiClient:
         model_name: str | None = None,
         thinking_level: str | None = None,
     ) -> GeminiStructuredResult:
-        model_name = model_name or (self.complex_model if prefer_complex else self.default_model)
+        model_name = self.approved_model or model_name or (
+            self.complex_model if prefer_complex else self.default_model
+        )
         started_at = perf_counter()
         if not self.is_configured():
             return GeminiStructuredResult(
@@ -157,6 +165,8 @@ class GeminiClient:
                 "responseJsonSchema": response_schema,
             },
         }
+        if thinking_level is None and self.approved_model and model_name.startswith("gemini-3"):
+            thinking_level = "low"
         if thinking_level is not None:
             payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": thinking_level}
         try:

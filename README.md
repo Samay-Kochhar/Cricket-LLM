@@ -176,8 +176,7 @@ Find your laptop's LAN IP (`ipconfig` → IPv4, e.g. `192.168.1.42`) and open
 | `APP_ENV` | no | App mode, usually `development` |
 | `DUCKDB_PATH` | no (local) / set in Docker | Path to the generated DuckDB file; local default is `data/odi_analytics.duckdb` |
 | `GEMINI_API_KEY` | optional | Enables Gemini interpretation, grounding, and narrative; DB answers work without it |
-| `GEMINI_DEFAULT_MODEL` | no | Default Gemini model for interpretation and concise narrative (default `gemini-2.5-pro`) |
-| `GEMINI_COMPLEX_MODEL` | no | Higher-reasoning Gemini model for harder questions (default `gemini-2.5-pro`) |
+| `GEMINI_PRO_MODEL` | no | One Gemini Pro model for live requests. Defaults to `gemini-3.1-pro-preview`. |
 | `BACKEND_INTERNAL_URL` | no (local) / set in Docker | The one internal URL the Next.js `/api` proxy uses to reach the CricAtlas API; local default `http://127.0.0.1:8000` |
 | `NEXT_PUBLIC_API_BASE_URL` | optional | Explicit public backend for browser calls; leave blank so browsers use the same-origin `/api` proxy |
 

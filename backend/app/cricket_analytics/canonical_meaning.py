@@ -69,7 +69,7 @@ from backend.app.cricket_analytics.schemas import (
     MinimumSampleSpec,
     SortSpec,
 )
-from backend.app.cricket_analytics.venue_resolution import venue_alias_matches
+from backend.app.cricket_analytics.venue_resolution import unique_short_ground_matches, venue_alias_matches
 from backend.app.services.player_resolution import ALIASES
 from backend.app.cricket_analytics.player_roles import (
     PlayerParticipation,
@@ -130,7 +130,7 @@ class MeaningResolution(BaseModel):
     candidate_sources: list[str] = Field(default_factory=list)
     fallback_reason: (
         Literal[
-            "malformed_flash", "unavailable_flash", "explicit_language_authoritative"
+            "malformed_model", "unavailable_model", "explicit_language_authoritative"
         ]
         | None
     ) = None
@@ -1908,6 +1908,8 @@ class CanonicalMeaningResolver:
                 for venue in self.available_venues
                 if _normalized_lookup_text(venue) in normalized_question
             ]
+        if not venues:
+            venues = unique_short_ground_matches(question, self.available_venues)
         if len(venues) == 1:
             filters["venue"] = venues[0]
         elif len(venues) > 1:

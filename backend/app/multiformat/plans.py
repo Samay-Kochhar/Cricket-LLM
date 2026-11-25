@@ -34,7 +34,7 @@ class UnderstandingPlan(BaseModel):
     bowler_styles: list[str] = Field(default_factory=list)
     bowler_arm: str | None = None
     bowler_kind: str | None = None
-    dimensions: list[Literal["line", "length"]] = Field(default_factory=list)
+    dimensions: list[Literal["line", "length", "phase", "year"]] = Field(default_factory=list)
     lengths: list[str] = Field(default_factory=list)
     lines: list[str] = Field(default_factory=list)
     venue: str | None = None

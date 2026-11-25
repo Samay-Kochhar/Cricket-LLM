@@ -16,7 +16,7 @@ if root_str not in sys.path:
 import os  # noqa: E402
 import tempfile  # noqa: E402
 
-os.environ["MULTIFORMAT_INVESTIGATION_MODEL"] = "off"
+os.environ["MULTIFORMAT_INVESTIGATION_ENABLED"] = "false"
 os.environ.setdefault(
     "UNANSWERED_BACKLOG_PATH",
     str(Path(tempfile.mkdtemp(prefix="cricatlas-backlog-")) / "unanswered_questions.jsonl"),

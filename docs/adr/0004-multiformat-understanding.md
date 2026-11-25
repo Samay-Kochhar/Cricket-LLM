@@ -39,8 +39,8 @@ remain unopened until the implementation and model prompt are frozen. Each paid
 model reading is saved with a hash of model, knowledge pack and question;
 subsequent evaluation replays that capture offline. Errors remain cached too.
 
-Live chat defaults to the deterministic reader. `MULTIFORMAT_PLANNER_MODEL`
-enables a selected Gemini reading model without changing ODI model selection;
+Live chat tries the database rules first. `MULTIFORMAT_PLANNER_ENABLED=true`
+enables a second reading with `GEMINI_PRO_MODEL` when the rules cannot answer.
 `MULTIFORMAT_PLANNER_OFFLINE=true` restricts it to saved captures. Live captures
 are stored under `data/planner_cache`, while evaluation captures stay with the
 evaluation artifacts. If no usable model reading exists, the deterministic

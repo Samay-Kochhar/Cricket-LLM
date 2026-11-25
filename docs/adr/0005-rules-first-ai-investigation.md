@@ -51,8 +51,9 @@ the reply says plainly that it could not answer and why, and the question,
 reason and what was tried are appended to the local, gitignored
 `data/unanswered_questions.jsonl` (`UNANSWERED_BACKLOG_PATH` overrides).
 
-**Configuration.** The AI investigation is off unless
-`MULTIFORMAT_INVESTIGATION_MODEL` names a model; tests force it off. Every model
+**Configuration.** The AI investigation uses `GEMINI_PRO_MODEL` whenever a
+Gemini key is configured. Set `MULTIFORMAT_INVESTIGATION_ENABLED=false` to
+turn it off. Tests force it off. Every model
 successful (or permanently failed) response is cached by request hash under
 `data/investigation_cache` (rate limits and server errors return immediately and are never cached), so a
 repeated question is not paid twice and evaluations replay offline

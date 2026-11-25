@@ -13,8 +13,9 @@ from backend.app.domain.evidence_models import (
     TableBlock,
 )
 from backend.app.multiformat import execution
-from backend.app.multiformat.plans import ScopePlan
-from backend.app.multiformat.understanding import delivery_filter
+from backend.app.multiformat.plans import ScopePlan, UnderstandingPlan
+from backend.app.multiformat.service import PHASE_FORMATS
+from backend.app.multiformat.understanding import MINIMUM_BALLS, delivery_filter
 
 AFGHAN_NOTE = "Afghanistan player data is limited: men’s internationals are incomplete, with T20I coverage starting in 2019. Recorded totals may understate careers."
 
@@ -43,6 +44,12 @@ def table(title, rows):
 def answer_plan(chat, question, plan):
     service = chat.service
     errors = list(plan.unsupported)
+    scopes = plan.scopes or [ScopePlan(label="all formats")]
+    filters = [delivery_filter(plan, scope) for scope in scopes]
+    periods = tuple(period for period in ("year", "phase") if period in plan.dimensions)
+    annotations = [dim for dim in plan.dimensions if dim not in periods]
+    has_phase = plan.phase or "phase" in periods
+    minimum = plan.min_balls if MINIMUM_BALLS.search(question.lower()) else 0
     if not plan.scopes and plan.intent != "coverage":
         errors.append("missing competition or format scope")
     if plan.intent == "ranking" and not plan.metrics:
@@ -78,7 +85,7 @@ def answer_plan(chat, question, plan):
     supported = (
         {"balls", "runs", "average", "strike_rate", "dot_ball_pct", "fours", "sixes"}
         if plan.role == "batting"
-        else {"balls", "wickets", "average", "strike_rate", "economy", "dot_ball_pct"}
+        else {"balls", "wickets", "runs_conceded", "average", "strike_rate", "economy", "dot_ball_pct"}
     )
     if plan.intent not in {"coverage", "partnership", "venue", "matchup"}:
         errors += [
@@ -92,7 +99,7 @@ def answer_plan(chat, question, plan):
                 "SELECT DISTINCT format FROM analytics.deliveries"
             ).fetchall()
         }
-        for scope in plan.scopes:
+        for scope in scopes:
             requested = (
                 [scope.competition] if scope.competition else []
             ) + scope.competitions
@@ -102,12 +109,24 @@ def answer_plan(chat, question, plan):
                     [competition],
                 ).fetchone()[0]:
                     errors.append("unresolved competition " + competition)
+            if has_phase:
+                where, params = delivery_filter(UnderstandingPlan(), scope).sql()
+                scoped_formats = {
+                    row[0]
+                    for row in c.execute(
+                        f"SELECT DISTINCT format FROM analytics.coverage d WHERE {where}",
+                        params,
+                    ).fetchall()
+                }
+                incompatible = (scoped_formats | set(scope.formats)) - set(PHASE_FORMATS)
+                if scope.format and scope.format not in PHASE_FORMATS:
+                    incompatible.add(scope.format)
+                if incompatible:
+                    errors.append("innings phases for " + ", ".join(sorted(incompatible)))
     for scope in plan.scopes:
         if scope.format and scope.format not in valid_formats:
             errors.append("format " + scope.format)
         errors += ["format " + f for f in scope.formats if f not in valid_formats]
-        if plan.phase and scope.format in {"Test", "First-class domestic"}:
-            errors.append("phase in first-class cricket")
     if plan.bowler_styles:
         allowed = {
             "LF",
@@ -131,8 +150,10 @@ def answer_plan(chat, question, plan):
         errors.append("bowler arm " + plan.bowler_arm)
     if plan.over_from and plan.over_to and plan.over_from > plan.over_to:
         errors.append("reversed over range")
-    if plan.phase and "over_no" not in columns:
+    if has_phase and not {"over_no", "is_super_over"} <= columns:
         errors.append("phase data")
+    if "year" in periods and "year" not in columns:
+        errors.append("calendar year data")
     if (plan.over_from or plan.over_to) and "over_no" not in columns:
         errors.append("over data")
     if plan.bowler_styles and "bowler_style_code" not in columns:
@@ -143,22 +164,25 @@ def answer_plan(chat, question, plan):
         errors.append("partnership data")
     # Supported: one named player's own line or length categories ranked by
     # one metric. Leaderboards across line/length groups are not.
-    own_categories = len(players) == 1 and len(plan.dimensions) == 1
+    own_categories = len(players) == 1 and len(annotations) == 1
     filtered_dimensions = all(
         (d == "length" and plan.lengths) or (d == "line" and plan.lines)
-        for d in plan.dimensions
+        for d in annotations
     )
     if plan.intent == "ranking" and (
         len(plan.metrics) > 1
-        or (plan.dimensions and not own_categories and not filtered_dimensions)
+        or (annotations and not own_categories and not filtered_dimensions)
     ):
         errors.append("ranking across multiple metrics or line/length groups")
-    if plan.intent in {"partnership", "venue", "matchup"} and (
-        plan.dimensions or plan.bowler_styles
-    ):
+    if plan.intent in {"partnership", "venue", "matchup"} and (annotations or plan.bowler_styles):
         errors.append("line/length or bowling-type breakdown for " + plan.intent)
-    scopes = plan.scopes or [ScopePlan(label="all formats")]
-    filters = [delivery_filter(plan, s) for s in scopes]
+    if (periods and plan.intent in {"partnership", "venue", "matchup"}) or (
+        plan.intent == "coverage" and "phase" in periods
+    ):
+        errors.append("a " + " and ".join(periods) + " breakdown for " + plan.intent)
+    if periods and annotations and plan.intent != "coverage":
+        errors.append("a time breakdown combined with line or length")
+    period_label = " and ".join("calendar year" if p == "year" else p for p in periods)
     label = ", ".join(
         (
             ("women’s " + s.label)
@@ -176,6 +200,8 @@ def answer_plan(chat, question, plan):
         details.append(f'{plan.year_from or "start"}–{plan.year_to or "latest"}')
     if plan.phase:
         details.append(plan.phase)
+    if periods:
+        details.append("by " + period_label)
     if plan.over_from:
         details.append(f"overs {plan.over_from}–{plan.over_to}")
     if plan.bowler_styles:
@@ -195,9 +221,24 @@ def answer_plan(chat, question, plan):
     notes = [
         EvidenceNote(
             title="Definitions",
-            detail="Batting average = runs / dismissals, excluding retired hurt/not out. Career totals include own non-striker dismissals; per-ball matchup, bowling-type and line/length views count only dismissals on the striker’s deliveries, including wides. Batting balls exclude wides. Bowling wickets exclude run-outs; economy is runs conceded per six legal balls, including in The Hundred. Matches count recorded batting/bowling appearances, including a non-striker dismissal without a ball faced. Bowling dot-ball percentage counts legal deliveries with zero team runs; byes and leg-byes are not dots. Player totals include super-over deliveries. Descriptive rates show the observed sample; minimum-ball thresholds apply to rankings. Rates use the recorded sample only.",
+            detail="Batting average = runs / dismissals, excluding retired hurt/not out. Career totals include own non-striker dismissals; per-ball matchup, bowling-type and line/length views count only dismissals on the striker’s deliveries, including wides. Batting balls exclude wides. Bowling wickets exclude run-outs; economy is runs conceded per six legal balls, including in The Hundred. Matches count recorded batting/bowling appearances, including a non-striker dismissal without a ball faced. Bowling dot-ball percentage counts legal deliveries with zero team runs; byes and leg-byes are not dots. Player totals include super-over deliveries unless grouped or filtered by innings phase. Rates use the recorded sample only.",
         )
     ]
+    if has_phase:
+        notes.append(EvidenceNote(
+            title="Innings phases",
+            detail="Powerplay, middle and death are scheduled windows. T20 uses overs 1–6, 7–15 and 16–20. ODI uses overs 1–10, 11–40 and 41–50. The Hundred uses balls 1–25, 26–75 and 76–100. Super overs are excluded.",
+        ))
+    if "year" in periods:
+        notes.append(EvidenceNote(
+            title="Calendar years",
+            detail="Each delivery uses the calendar year in which its match started. Only years with recorded data are shown.",
+        ))
+    if periods and minimum and plan.intent in {"stats", "comparison"}:
+        notes.append(EvidenceNote(
+            title="Minimum sample",
+            detail=f"Each row needs at least {minimum} balls.",
+        ))
     if not errors and (plan.bowler_styles or plan.bowler_arm or plan.bowler_kind):
         from backend.app.multiformat.service import _rows
 
@@ -239,11 +280,11 @@ def answer_plan(chat, question, plan):
         summary = ""
         for scope, flt in zip(scopes, filters):
             if plan.intent == "coverage":
-                rows = execution.coverage(service, flt)
-                t = table("Coverage by competition and year", rows)
+                rows = execution.coverage(service, flt, by_year="year" in periods)
+                t = table("Coverage by " + period_label if periods else "Coverage by competition and year", rows)
                 if t:
                     tables.append(t)
-                for dim in plan.dimensions:
+                for dim in annotations:
                     total = sum(r["deliveries"] for r in rows)
                     covered = sum(r["with_" + dim] for r in rows)
                     starts = [r["first_" + dim] for r in rows if r["first_" + dim]]
@@ -309,12 +350,14 @@ def answer_plan(chat, question, plan):
                     metric=plan.metrics[0],
                     limit=plan.limit,
                     descending=plan.descending,
+                    periods=periods,
                 )
                 t = table(
                     "Ranking by "
                     + plan.metrics[0].replace("_", " ")
                     + " — "
-                    + scope.label,
+                    + scope.label
+                    + (" by " + period_label if periods else ""),
                     rows,
                 )
                 if t:
@@ -327,7 +370,7 @@ def answer_plan(chat, question, plan):
                         detail=f"Minimum {plan.min_balls} balls; ranked by {plan.metrics[0]}.",
                     )
                 )
-                for dim in plan.dimensions:
+                for dim in annotations:
                     cov = execution.coverage(
                         service, replace(flt, lengths=(), lines=())
                     )
@@ -342,12 +385,14 @@ def answer_plan(chat, question, plan):
                     )
             else:
                 for player in players:
-                    for dim in plan.dimensions or [None]:
+                    for dim in annotations or [None]:
                         rows = execution.aggregate(
-                            service, flt, plan.role, player["player_id"], dimension=dim
+                            service, flt, plan.role, player["player_id"], dimension=dim, periods=periods
                         )
+                        if periods and minimum and plan.intent != "ranking":
+                            rows = [row for row in rows if row["balls"] >= minimum]
                         has_observations = bool(rows)
-                        if dim and plan.intent == "ranking":
+                        if (dim or periods) and plan.intent == "ranking":
                             rows = [
                                 r
                                 for r in rows
@@ -357,20 +402,22 @@ def answer_plan(chat, question, plan):
                             notes.append(
                                 EvidenceNote(
                                     title="Category ranking eligibility",
-                                    detail=f"Only categories with at least {plan.min_balls} balls enter this ranking. Coverage and distribution denominators include all annotated deliveries.",
+                                    detail=f"Only rows with at least {plan.min_balls} balls enter this ranking.",
                                 )
                             )
                             if not rows and has_observations:
-                                summary += f" No {dim} category reaches the {plan.min_balls}-ball minimum."
+                                summary += f" No row reaches the {plan.min_balls}-ball minimum."
                         t = table(
                             player["name"]
                             + " — "
                             + scope.label
-                            + (" by " + dim if dim else ""),
+                            + (" by " + (dim or period_label) if dim or periods else ""),
                             rows,
                         )
                         if t:
                             tables.append(t)
+                        elif periods and minimum and plan.intent != "ranking":
+                            summary += f" No {period_label} row for {player['name']} in {scope.label} meets the {minimum}-ball minimum."
                         elif not dim:
                             summary += f" No recorded {plan.role} deliveries for {player['name']} in {scope.label}."
                         if dim:
@@ -423,7 +470,7 @@ def answer_plan(chat, question, plan):
         if (
             plan.intent in {"ranking", "comparison"}
             and players
-            and plan.dimensions
+            and (annotations or (periods and plan.intent == "ranking"))
             and plan.metrics
         ):
             # "Which length does X score fastest against": rank the player's
@@ -437,7 +484,8 @@ def answer_plan(chat, question, plan):
             for t in tables:
                 if metric not in t.columns or "balls" not in t.columns:
                     continue
-                key = t.columns[0]
+                category_columns = periods or (t.columns[0],)
+                key = period_label if periods else t.columns[0]
                 eligible = [
                     r
                     for r in t.rows
@@ -448,13 +496,14 @@ def answer_plan(chat, question, plan):
                     best = (min if lower else max)(
                         eligible, key=lambda r: r[t.columns.index(metric)]
                     )
-                    where = t.title.replace(" by " + key, "")
-                    category = (
-                        str(best[0])
+                    where = t.title.removesuffix(" by " + key)
+                    category = ", ".join(
+                        str(best[t.columns.index(column)])
                         .replace("_", " ")
                         .lower()
                         .replace("offstump", "off stump")
                         .capitalize()
+                        for column in category_columns
                     )
                     summary += (
                         f" {'Lowest' if lower else 'Highest'} {metric.replace('_', ' ')} by {key} ({where}): "

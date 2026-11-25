@@ -28,6 +28,23 @@ Dimension = Literal["length", "line"]
 
 FILTER_COLUMNS = ("format", "gender", "competition", "venue")
 
+PHASES = ("powerplay", "middle", "death")
+T20_PHASE_FORMATS = ("T20I", "T20 domestic", "T20 (other international)")
+PHASE_FORMATS = (*T20_PHASE_FORMATS, "ODI", "The Hundred")
+_T20_PHASE_FORMATS_SQL = ", ".join(f"'{fmt}'" for fmt in T20_PHASE_FORMATS)
+
+# over_no is zero based. In The Hundred each stored over is a five-ball set,
+# so the phase boundaries fall between sets, including for wides and no-balls.
+PHASE_SQL = f"""CASE
+  WHEN d.over_no IS NULL OR coalesce(d.is_super_over, FALSE) THEN NULL
+  WHEN d.format IN ({_T20_PHASE_FORMATS_SQL}) THEN
+    CASE WHEN d.over_no < 6 THEN 'powerplay' WHEN d.over_no < 15 THEN 'middle' ELSE 'death' END
+  WHEN d.format = 'ODI' THEN
+    CASE WHEN d.over_no < 10 THEN 'powerplay' WHEN d.over_no < 40 THEN 'middle' ELSE 'death' END
+  WHEN d.format = 'The Hundred' THEN
+    CASE WHEN d.over_no < 5 THEN 'powerplay' WHEN d.over_no < 15 THEN 'middle' ELSE 'death' END
+END"""
+
 
 @dataclass(frozen=True, slots=True)
 class DeliveryFilter:
@@ -110,10 +127,7 @@ class DeliveryFilter:
             clauses.append("d.over_no < ?")
             params.append(self.over_to)
         if self.phase:
-            # over_no is zero based. Hundred phases use legal-ball count,
-            # including all extras attached to the current legal ball.
-            phase = "CASE WHEN d.format = 'The Hundred' THEN CASE WHEN (d.over_no * 5 + greatest(coalesce(d.legal_ball_in_over, 1), 1)) <= 25 THEN 'powerplay' WHEN (d.over_no * 5 + greatest(coalesce(d.legal_ball_in_over, 1), 1)) <= 75 THEN 'middle' ELSE 'death' END WHEN d.format = 'ODI' THEN CASE WHEN d.over_no < 10 THEN 'powerplay' WHEN d.over_no < 40 THEN 'middle' ELSE 'death' END ELSE CASE WHEN d.over_no < 6 THEN 'powerplay' WHEN d.over_no < 15 THEN 'middle' ELSE 'death' END END"
-            clauses.append(f"({phase}) = ?")
+            clauses.append(f"({PHASE_SQL}) = ?")
             params.append(self.phase)
         return (" AND ".join(clauses) or "TRUE"), params
 

@@ -17,17 +17,22 @@ DB_PATH = DATA_DIR / "odi_analytics.duckdb"
 LOGGER = logging.getLogger("cricatlas.streamlit")
 CHAT_INPUT_KEY = "atlas_chat_input"
 VOICE_DRAFT_KEY = "atlas_voice_draft"
-VOICE_SUGGESTIONS_KEY = "atlas_voice_suggestions"
+VOICE_REVIEW_KEY = "atlas_voice_review"
 
 SECRET_KEYS = (
     "GEMINI_API_KEY",
+    "GEMINI_PRO_MODEL",
+    "MULTIFORMAT_PLANNER_ENABLED",
+    "MULTIFORMAT_INVESTIGATION_ENABLED",
     "GEMINI_DEFAULT_MODEL",
     "GEMINI_COMPLEX_MODEL",
+    "MULTIFORMAT_PLANNER_MODEL",
+    "MULTIFORMAT_INVESTIGATION_MODEL",
     "CRICATLAS_DATA_URL",
     "CRICATLAS_DATA_SHA256",
     "CRICATLAS_DATA_ARCHIVE_MEMBER",
 )
-SERVICE_BUNDLE_VERSION = 5
+SERVICE_BUNDLE_VERSION = 6
 PLAYER_EXPLORER_BUNDLE_VERSION = 1
 
 
@@ -36,7 +41,7 @@ def apply_cloud_secrets() -> None:
         secrets = st.secrets
         for key in SECRET_KEYS:
             value = secrets.get(key)
-            if value:
+            if value is not None and value != "":
                 os.environ[key] = str(value)
     except FileNotFoundError:
         pass
@@ -65,6 +70,7 @@ def _service_signature() -> tuple:
         _database_signature(Path(os.getenv("DUCKDB_PATH") or DB_PATH)),
         _database_signature(multi),
         tuple(os.getenv(name, "") for name in (
+            "GEMINI_PRO_MODEL", "MULTIFORMAT_PLANNER_ENABLED", "MULTIFORMAT_INVESTIGATION_ENABLED",
             "MULTIFORMAT_PLANNER_MODEL", "MULTIFORMAT_PLANNER_OFFLINE",
             "MULTIFORMAT_INVESTIGATION_MODEL", "MULTIFORMAT_INVESTIGATION_OFFLINE",
         )),
@@ -508,35 +514,44 @@ def load_transcript_catalog(signature):
 
     service = MultiFormatService(Path(signature[0]))
     with service._connect() as conn:
-        players = conn.execute(
-            "SELECT name FROM analytics.players UNION SELECT name FROM analytics.player_names ORDER BY name"
-        ).fetchall()
-        competitions = conn.execute(
-            "SELECT DISTINCT competition FROM analytics.coverage WHERE competition IS NOT NULL ORDER BY competition"
-        ).fetchall()
+        players = conn.execute("SELECT player_id, name FROM analytics.players").fetchall()
+        aliases = conn.execute("SELECT player_id, name FROM analytics.player_names").fetchall()
+        coverage = conn.execute("SELECT DISTINCT format, competition FROM analytics.coverage").fetchall()
 
-    def players_in_competitions(names, scopes):
+    def participation(ids, formats, competitions):
+        from collections import defaultdict
+
+        player_ids = sorted(ids)
         with service._connect() as conn:
             rows = conn.execute(
                 """
-                WITH names AS (
-                    SELECT name, player_id FROM analytics.player_names WHERE name IN (SELECT unnest(?))
-                    UNION
-                    SELECT name, player_id FROM analytics.players WHERE name IN (SELECT unnest(?))
+                WITH scope AS (
+                    SELECT batter_id, bowler_id
+                    FROM analytics.deliveries
+                    WHERE (NOT ? OR format IN (SELECT unnest(?)))
+                      AND (NOT ? OR competition IN (SELECT unnest(?)))
+                      AND (batter_id IN (SELECT unnest(?)) OR bowler_id IN (SELECT unnest(?)))
                 )
-                SELECT DISTINCT n.name
-                FROM analytics.deliveries d JOIN names n
-                    ON n.player_id = d.batter_id OR n.player_id = d.bowler_id
-                WHERE d.competition IN (SELECT unnest(?))
+                SELECT DISTINCT batter_id AS player_id, 'batting' AS role
+                FROM scope WHERE batter_id IN (SELECT unnest(?))
+                UNION ALL
+                SELECT DISTINCT bowler_id, 'bowling'
+                FROM scope WHERE bowler_id IN (SELECT unnest(?))
                 """,
-                [sorted(names), sorted(names), sorted(scopes)],
+                [bool(formats), sorted(formats), bool(competitions), sorted(competitions),
+                 player_ids, player_ids, player_ids, player_ids],
             ).fetchall()
-        return {name for (name,) in rows}
+        roles = defaultdict(set)
+        for player_id, role in rows:
+            roles[player_id].add(role)
+        return roles
 
     return TranscriptCatalog(
-        [name for (name,) in players],
-        [name for (name,) in competitions],
-        players_in_competitions,
+        players,
+        sorted({competition for _, competition in coverage if competition}),
+        aliases=aliases,
+        participation=participation,
+        formats=sorted({format_name for format_name, _ in coverage if format_name}),
     )
 
 
@@ -546,8 +561,12 @@ def read_chat_question() -> str | None:
         draft = st.session_state.pop(VOICE_DRAFT_KEY, None)
         if draft:
             st.session_state[CHAT_INPUT_KEY] = draft
-        for original, options in st.session_state.get(VOICE_SUGGESTIONS_KEY, []):
-            st.caption(f"Check “{original}” in your draft. Possible spelling: {' or '.join(options)}.")
+        review = st.session_state.get(VOICE_REVIEW_KEY)
+        if review:
+            for edit in review.changes:
+                st.caption(f"Voice draft changed “{edit.original}” to “{edit.options[0]}”. You can edit it below.")
+            for edit in review.choices:
+                st.caption(f"Check “{edit.original}” in your draft. Possible spelling: {' or '.join(edit.options)}.")
     options = {"accept_audio": True, "max_upload_size": 2} if voice_enabled else {}
     prompt = st.chat_input(
         "Ask about a player, matchup, venue, phase or metric…",
@@ -556,7 +575,7 @@ def read_chat_question() -> str | None:
     )
     pending_prompt = st.session_state.pop("pending_prompt", None)
     if prompt is not None or pending_prompt:
-        st.session_state.pop(VOICE_SUGGESTIONS_KEY, None)
+        st.session_state.pop(VOICE_REVIEW_KEY, None)
     if voice_enabled and prompt is not None:
         if prompt.audio is not None:
             try:
@@ -573,7 +592,9 @@ def read_chat_question() -> str | None:
 
             try:
                 catalog = load_transcript_catalog(_database_signature(default_db_path(ROOT)))
-                st.session_state[VOICE_SUGGESTIONS_KEY] = catalog.suggestions(transcript)
+                review = catalog.review(transcript)
+                st.session_state[VOICE_REVIEW_KEY] = review
+                transcript = review.text
             except Exception:
                 LOGGER.warning("Could not check voice draft spellings", exc_info=True)
             st.session_state[VOICE_DRAFT_KEY] = transcript
@@ -652,7 +673,7 @@ def render_page() -> None:
                 st.session_state.history = []
                 st.session_state.conversation_state = None
                 st.session_state.pop(VOICE_DRAFT_KEY, None)
-                st.session_state.pop(VOICE_SUGGESTIONS_KEY, None)
+                st.session_state.pop(VOICE_REVIEW_KEY, None)
                 st.rerun()
         st.divider()
         st.caption("Private testing deployment")

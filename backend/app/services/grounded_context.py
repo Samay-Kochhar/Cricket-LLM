@@ -49,6 +49,10 @@ class GroundedContextService:
     def _should_ground(self, question: str, base_response: QueryResponse) -> bool:
         if not self.gemini_client.is_configured():
             return False
+        if isinstance(getattr(self.gemini_client, "approved_model", None), str) and (
+            base_response.status.value == "supported" or base_response.clarification_question
+        ):
+            return False
         if base_response.status.value != "supported":
             return True
 

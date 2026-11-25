@@ -5,7 +5,9 @@ from typing import Any
 
 import httpx
 
-from backend.app.config import AppConfig
+from backend.app.api.routes.multiformat import get_multiformat_service
+from backend.app.bootstrap import get_services
+from backend.app.config import AppConfig, DEFAULT_GEMINI_PRO_MODEL
 from backend.app.cricket_analytics.query_planner import SemanticQueryPlanner
 from backend.app.cricket_analytics.player_roles import PlayerParticipation
 from backend.app.cricket_analytics.semantic_service import SemanticAnalyticsService
@@ -87,6 +89,55 @@ def test_structured_generation_reports_safe_http_status_for_quota_failure(monkey
 
     assert result.error_kind == "http_429"
     assert "secret-test-key" not in repr(result)
+
+
+def test_live_chat_prefers_database_rules_and_uses_one_pro_model(monkeypatch, tmp_path, caplog) -> None:
+    from tests.backend.multiformat_fixture import build_fixture_db
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("USE_SEMANTIC_ANALYTICS_V2", "true")
+    monkeypatch.setenv("SEMANTIC_V2_DEV_FALLBACK", "false")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_PRO_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("MULTIFORMAT_PLANNER_ENABLED", "true")
+    monkeypatch.setenv("MULTIFORMAT_INVESTIGATION_ENABLED", "true")
+    monkeypatch.setenv("MULTIFORMAT_DUCKDB_PATH", str(build_fixture_db(tmp_path)))
+    calls = []
+
+    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
+        calls.append(url)
+        return _FakeResponse()
+
+    monkeypatch.setattr("httpx.post", fake_post)
+    monkeypatch.setattr(
+        "backend.app.multiformat.investigation_knowledge.build_knowledge_pack",
+        lambda *_: "Fixture cricket records",
+    )
+    get_services.cache_clear()
+    get_multiformat_service.cache_clear()
+    try:
+        chat = get_services()["chat_service"]
+        odi = chat.reply("Show Jasprit Bumrah’s ODI bowling economy by phase.", [], None)
+        ipl = chat.reply("How many runs did Alpha Batter score in the IPL?", [], None)
+        assert odi.query_response.status.value == ipl.query_response.status.value == "supported"
+        assert {row[0] for row in odi.query_response.tables[0].rows} == {"powerplay", "middle", "death"}
+        assert calls == []
+        assert "Ignoring model selection in GEMINI_DEFAULT_MODEL" in caplog.text
+
+        client = chat.gemini_client
+        client.generate_text("Write this answer")
+        client.ground_with_google_search("Find cricket context", "Find cricket context")
+        client.generate_structured("Read this question", response_schema={}, model_name="gemini-2.5-flash")
+        investigator = chat.multiformat.investigator.model
+        investigator.call({"contents": []})
+        assert calls == [
+            f"https://generativelanguage.googleapis.com/v1beta/models/{DEFAULT_GEMINI_PRO_MODEL}:generateContent"
+        ] * 4
+        assert chat.multiformat.fallback_reader.model == investigator.model == DEFAULT_GEMINI_PRO_MODEL
+    finally:
+        get_services.cache_clear()
+        get_multiformat_service.cache_clear()
 
 
 class _ScriptedStructuredClient:
@@ -369,7 +420,7 @@ def test_production_canonicalizes_named_bowler_false_shot_rate_perspective() -> 
     assert result.plan.metric == "false_shots_per_over"
     assert result.plan.filters["bowler"] == "Jasprit Bumrah"
     assert len(client.calls) == 1
-    assert trace.meaning_resolution["fallback_reason"] == "malformed_flash"
+    assert trace.meaning_resolution["fallback_reason"] == "malformed_model"
 
 
 def test_production_canonicalizes_passive_dismissal_player_ownership() -> None:
@@ -402,7 +453,7 @@ def test_production_canonicalizes_passive_dismissal_player_ownership() -> None:
     assert result.plan.filters["batter"] == "David Miller"
     assert "bowler" not in result.plan.filters
     assert len(client.calls) == 1
-    assert trace.meaning_resolution["fallback_reason"] == "malformed_flash"
+    assert trace.meaning_resolution["fallback_reason"] == "malformed_model"
 
 
 def test_production_canonical_resolver_preserves_ranking_limit_and_explicit_sample() -> None:
