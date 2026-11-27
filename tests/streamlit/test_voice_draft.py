@@ -28,8 +28,23 @@ from backend.app.multiformat.transcript import TranscriptCatalog
         ),
     ],
 )
-def test_recording_creates_an_editable_draft_before_submitting(monkeypatch, transcript, draft, captions, edited):
-    monkeypatch.setenv("CRICATLAS_LOCAL_VOICE", "1")
+@pytest.mark.parametrize(
+    "voice_settings",
+    [
+        {},
+        {"CRICATLAS_LOCAL_VOICE": "1"},
+        {"CRICATLAS_HOSTED_VOICE": "1"},
+        {"CRICATLAS_LOCAL_VOICE": "0", "CRICATLAS_HOSTED_VOICE": "0"},
+    ],
+    ids=["default", "local", "hosted", "old-off-settings"],
+)
+def test_recording_creates_an_editable_draft_before_submitting(
+    monkeypatch, transcript, draft, captions, edited, voice_settings
+):
+    monkeypatch.delenv("CRICATLAS_LOCAL_VOICE", raising=False)
+    monkeypatch.delenv("CRICATLAS_HOSTED_VOICE", raising=False)
+    for name, value in voice_settings.items():
+        monkeypatch.setenv(name, value)
     catalog = TranscriptCatalog(["Jasprit Bumrah", "Rowan Rael", "Rowan Roen"], [])
     monkeypatch.setattr(streamlit_app, "load_transcript_catalog", lambda _: catalog)
     monkeypatch.setattr(streamlit_app, "transcribe_question", lambda _: transcript)
@@ -39,7 +54,9 @@ def test_recording_creates_an_editable_draft_before_submitting(monkeypatch, tran
 
     def chat_input_with_recording(*args, **kwargs):
         prompt = chat_input(*args, **kwargs)
-        return next(submitted_audio, prompt)
+        if kwargs.get("accept_audio"):
+            return next(submitted_audio, prompt)
+        return prompt
 
     monkeypatch.setattr(streamlit_app.st, "chat_input", chat_input_with_recording)
 
@@ -54,6 +71,7 @@ if question:
 
     assert not app.exception
     assert not app.markdown
+    assert app.chat_input[0].proto.accept_audio
     assert app.chat_input[0].proto.set_value
     assert app.chat_input[0].proto.value == draft
     assert [item.value for item in app.caption] == captions

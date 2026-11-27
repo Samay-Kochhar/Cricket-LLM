@@ -31,6 +31,8 @@ SECRET_KEYS = (
     "CRICATLAS_DATA_URL",
     "CRICATLAS_DATA_SHA256",
     "CRICATLAS_DATA_ARCHIVE_MEMBER",
+    "CRICATLAS_LOCAL_VOICE",
+    "CRICATLAS_HOSTED_VOICE",
 )
 SERVICE_BUNDLE_VERSION = 6
 PLAYER_EXPLORER_BUNDLE_VERSION = 1
@@ -484,21 +486,31 @@ def answer_with_progress(produce_reply: Any) -> Any:
     return outcome["reply"]
 
 
+def voice_model_size() -> str:
+    if os.getenv("CRICATLAS_HOSTED_VOICE") == "1":
+        return "base"
+    if os.getenv("CRICATLAS_LOCAL_VOICE") == "1":
+        return "turbo"
+    return "base"
+
+
 @st.cache_resource(show_spinner=False)
-def load_voice_model():
+def load_voice_model(model_size: str, device: str):
     from faster_whisper import WhisperModel
 
-    if os.getenv("CRICATLAS_VOICE_DEVICE") == "mps":
+    if device == "mps":
         try:
-            return WhisperModel("turbo", device="mps", compute_type="float16")
+            return WhisperModel(model_size, device=device, compute_type="float16")
         except (ValueError, RuntimeError):
             LOGGER.warning("Could not start Whisper on Apple Metal. Using CPU.", exc_info=True)
-    return WhisperModel("turbo", device="cpu", compute_type="int8")
+    return WhisperModel(model_size, device="cpu", compute_type="int8")
 
 
 def transcribe_question(audio) -> str:
+    model_size = voice_model_size()
+    device = (os.getenv("CRICATLAS_VOICE_DEVICE") or "cpu") if model_size == "turbo" else "cpu"
     audio.seek(0)
-    segments, _ = load_voice_model().transcribe(
+    segments, _ = load_voice_model(model_size, device).transcribe(
         audio,
         language=os.getenv("CRICATLAS_VOICE_LANGUAGE") or None,
         beam_size=3,
@@ -556,33 +568,31 @@ def load_transcript_catalog(signature):
 
 
 def read_chat_question() -> str | None:
-    voice_enabled = os.getenv("CRICATLAS_LOCAL_VOICE") == "1"
-    if voice_enabled:
-        draft = st.session_state.pop(VOICE_DRAFT_KEY, None)
-        if draft:
-            st.session_state[CHAT_INPUT_KEY] = draft
-        review = st.session_state.get(VOICE_REVIEW_KEY)
-        if review:
-            for edit in review.changes:
-                st.caption(f"Voice draft changed “{edit.original}” to “{edit.options[0]}”. You can edit it below.")
-            for edit in review.choices:
-                st.caption(f"Check “{edit.original}” in your draft. Possible spelling: {' or '.join(edit.options)}.")
-    options = {"accept_audio": True, "max_upload_size": 2} if voice_enabled else {}
+    draft = st.session_state.pop(VOICE_DRAFT_KEY, None)
+    if draft:
+        st.session_state[CHAT_INPUT_KEY] = draft
+    review = st.session_state.get(VOICE_REVIEW_KEY)
+    if review:
+        for edit in review.changes:
+            st.caption(f"Voice draft changed “{edit.original}” to “{edit.options[0]}”. You can edit it below.")
+        for edit in review.choices:
+            st.caption(f"Check “{edit.original}” in your draft. Possible spelling: {' or '.join(edit.options)}.")
     prompt = st.chat_input(
         "Ask about a player, matchup, venue, phase or metric…",
         key=CHAT_INPUT_KEY,
-        **options,
+        accept_audio=True,
+        max_upload_size=2,
     )
     pending_prompt = st.session_state.pop("pending_prompt", None)
     if prompt is not None or pending_prompt:
         st.session_state.pop(VOICE_REVIEW_KEY, None)
-    if voice_enabled and prompt is not None:
+    if prompt is not None:
         if prompt.audio is not None:
             try:
                 with st.spinner("Turning your recording into text…"):
                     transcript = transcribe_question(prompt.audio)
             except Exception:
-                LOGGER.exception("Local speech transcription failed")
+                LOGGER.exception("Speech transcription failed")
                 st.error("Couldn’t transcribe that recording. Try recording again or type your question.")
                 return None
             if not transcript:

@@ -13,12 +13,11 @@ conda env create -f environment.local.yml
 conda run --no-capture-output -n odi-analyst-workbench streamlit run streamlit_app.py
 ```
 
-For local voice input, install Faster Whisper in the same environment and start
-Streamlit with voice enabled (Streamlit 1.61 or later):
+Ask Atlas always shows the microphone and uses Whisper Base by default. To use
+Whisper Large v3 Turbo for local voice input, start Streamlit with:
 
 ```bash
-python -m pip install 'faster-whisper>=1.2,<2' 'av<19' 'streamlit>=1.61'
-CRICATLAS_LOCAL_VOICE=1 python -m streamlit run streamlit_app.py
+CRICATLAS_LOCAL_VOICE=1 conda run --no-capture-output -n odi-analyst-workbench streamlit run streamlit_app.py
 ```
 
 In Ask Atlas, record a short question with the microphone in the chat box and
@@ -26,7 +25,7 @@ submit the recording to transcribe it. The text appears in the chat box for
 review and editing before you send the question. Ask Atlas uses its local cricket
 records to correct clear name and cricket-term matches. The draft lists changes
 and shows choices when a match is uncertain. The first recording loads Whisper
-Large v3 Turbo and downloads the model if needed. Audio is transcribed on the
+and downloads the selected model if needed. Audio is transcribed on the
 computer running Streamlit.
 
 On Apple Silicon, add `CRICATLAS_VOICE_DEVICE=mps` to use the Apple GPU with
@@ -35,8 +34,8 @@ For English questions, set `CRICATLAS_VOICE_LANGUAGE=en` to skip automatic
 language detection. Leave it unset to keep automatic detection.
 
 If `odi-analyst-workbench` is already active, `streamlit run streamlit_app.py`
-is equivalent. `requirements.txt` remains the dependency source used by
-Streamlit Community Cloud; it is not a second local runtime.
+starts the same preview. If the environment predates voice support, update it
+with `conda env update -f environment.local.yml`.
 
 If the local DuckDB already exists, no download occurs.
 
@@ -90,6 +89,10 @@ conda run --no-capture-output -n odi-analyst-workbench python -m pytest tests/st
 5. In **Advanced settings → Secrets**, add the new Gemini key. No data URL is
    needed for the standard ODI dataset.
 6. Deploy and wait for the first data bootstrap to finish.
+
+The hosted Ask Atlas microphone uses Whisper Base and downloads the model on
+the first recording. The microphone is available without adding a voice setting
+to the app's Streamlit secrets.
 
 The initial start can take several minutes because the server may need to
 download the source CSV and build DuckDB. Later starts reuse the generated file
