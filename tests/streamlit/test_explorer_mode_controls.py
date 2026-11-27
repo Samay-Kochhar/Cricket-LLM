@@ -1,8 +1,10 @@
 import json
 
+import duckdb
 import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
+from streamlit_player_explorer import build_pitch_heatmap
 from tests.backend.test_explorer_modes import repository  # noqa: F401
 
 
@@ -96,6 +98,108 @@ def test_compare_phase_labels_explain_odi_slices(repository):
         'ODI powerplay (overs 1–10)', 'Middle overs (11–40)',
         'Death overs (after 40)',
     ]
+
+
+def test_bowling_comparison_shows_all_phases_under_the_applied_year_and_venue(repository):
+    app = app_for(repository, 'compare')
+    app.radio[0].set_value('bowling').run()
+    app.selectbox[0].select('X').run()
+    app.selectbox[1].select('Y').run()
+    app.selectbox[3].select('Arun Jaitley Stadium, Delhi')
+    app.number_input[0].set_value(2023)
+    app.button[0].click().run()
+
+    assert not app.exception
+    chart = json.loads(app.get('plotly_chart')[1].proto.spec)
+    assert len(chart['data']) == 12
+    economy_x, economy_y, wickets_x, wickets_y, average_x, average_y = chart['data'][:6]
+    assert economy_x['x'] == ['Overall', 'Powerplay', 'Middle', 'Death']
+    assert economy_x['customdata'] == [10, 4, 4, 2]
+    assert economy_y['y'] == [0, 0, 0, 0]
+    assert wickets_x['y'] == [10, 4, 4, 2]
+    assert wickets_y['y'] == [0, 0, 0, 0]
+    assert average_x['y'] == [4, 4, 4, 4]
+    assert average_y['y'] == [None, None, None, None]
+
+
+def test_batting_comparison_uses_recorded_control_for_false_shot_percentage(repository):
+    with duckdb.connect(str(repository.db_path)) as conn:
+        conn.execute("""UPDATE analytics.deliveries_v1
+                        SET control = CASE WHEN over = 6 THEN 0 ELSE NULL END
+                        WHERE bat = 'A' AND year = 2023 AND over <= 10
+                        AND ground = 'Feroz Shah Kotla, Delhi'""")
+    app = app_for(repository, 'compare')
+    app.selectbox[0].select('A').run()
+    app.selectbox[1].select('B').run()
+    app.number_input[0].set_value(2023)
+    app.button[0].click().run()
+
+    assert not app.exception
+    chart = json.loads(app.get('plotly_chart')[1].proto.spec)
+    assert len(chart['data']) == 12
+    false_shots_a, false_shots_b = chart['data'][6:8]
+    assert false_shots_a['x'] == ['Overall', 'Powerplay', 'Middle', 'Death']
+    assert false_shots_a['customdata'] == [9, 3, 4, 2]
+    assert false_shots_a['y'] == pytest.approx([100 / 9, 100 / 3, 0, 0])
+    assert false_shots_b['y'] == [None, None, None, None]
+
+
+def test_odi_player_bowling_map_counts_legal_balls_and_charges_extras(repository):
+    with duckdb.connect(str(repository.db_path)) as conn:
+        conn.execute('ALTER TABLE analytics.deliveries_v1 ADD COLUMN line VARCHAR')
+        conn.execute('ALTER TABLE analytics.deliveries_v1 ADD COLUMN length VARCHAR')
+        conn.execute('ALTER TABLE analytics.deliveries_v1 ADD COLUMN bat_hand VARCHAR')
+        conn.execute("""UPDATE analytics.deliveries_v1
+                        SET line = 'ON_THE_STUMPS', length = 'YORKER',
+                            bat_hand = CASE WHEN wide > 0 THEN NULL
+                                            WHEN ground = 'Feroz Shah Kotla, Delhi' THEN 'RHB'
+                                            ELSE 'LHB' END
+                        WHERE bowl = 'Extra bowler'""")
+
+    app = app_for(repository, 'player')
+    app.radio(key='odi-player-role').set_value('bowling').run()
+    app.selectbox[0].select('Extra bowler').run()
+    app.selectbox[1].select('Powerplay').run()
+    assert not app.exception
+    cell = app.dataframe[0].value.iloc[0]
+    assert cell['legal_balls'] == 2
+    assert cell['runs_conceded'] == 7
+    assert cell['economy'] == 21
+    assert pd.isna(cell['average'])
+    colour_picker = app.radio(key='bowling-pitch-colour')
+    assert colour_picker.options == ['Wickets', 'Economy']
+    assert colour_picker.value == 'Wickets'
+    wickets_chart = json.loads(app.get('plotly_chart')[0].proto.spec)
+    assert any('W 0</b><br>Avg n/a<br>SR n/a' in annotation['text']
+               for annotation in wickets_chart['layout']['annotations'])
+    assert wickets_chart['data'][-1]['marker']['colorscale'][-1][1] == '#1F7A46'
+    colour_picker.set_value('Economy').run()
+    chart = json.loads(app.get('plotly_chart')[0].proto.spec)
+    yorker = next(trace for trace in chart['data'] if trace['name'] == 'YORKER:ON_THE_STUMPS')
+    assert yorker['fill'] == 'toself'
+    assert 'Economy: 21.00' in yorker['text'][0]
+    assert 'Legal balls:' not in yorker['text'][0]
+    assert any('Econ 21.0</b><br>Avg n/a<br>W 0' in annotation['text']
+               for annotation in chart['layout']['annotations'])
+    batting_chart = build_pitch_heatmap({'cells': []}).to_plotly_json()
+    assert chart['layout']['shapes'] == batting_chart['layout']['shapes']
+    assert chart['layout']['meta']['lines'] == [*batting_chart['layout']['meta']['lines'], 'Wide Down Leg']
+    assert chart['layout']['meta']['line_weights'] == [0.5, 0.5, 0.6, 0.5, 0.5]
+    assert yorker['x'] == list(next(trace for trace in batting_chart['data'] if trace['name'] == yorker['name'])['x'])
+    colorscale = chart['data'][-1]['marker']['colorscale']
+    assert [colorscale[i][1] for i in (0, 2, 4)] == ['#1F7A46', '#F2C94C', '#B83232']
+
+    hand_picker = app.radio(key='bowling-pitch-batter-hand')
+    assert hand_picker.options == ['All batters', 'Right-handed', 'Left-handed']
+    assert any('4 of 4 balls' in caption.value for caption in app.caption)
+    hand_picker.set_value('Right-handed').run()
+    assert app.dataframe[0].value.iloc[0]['runs_conceded'] == 1
+    assert any('1 of 1 balls' in caption.value for caption in app.caption)
+    app.radio(key='bowling-pitch-batter-hand').set_value('Left-handed').run()
+    assert app.dataframe[0].value.iloc[0]['runs_conceded'] == 5
+    assert any('2 of 2 balls' in caption.value for caption in app.caption)
+    left_chart = json.loads(app.get('plotly_chart')[0].proto.spec)
+    assert left_chart['layout']['meta']['lines'] == batting_chart['layout']['meta']['lines'][::-1]
 
 
 def test_compare_year_edits_apply_without_separate_opt_in(repository):

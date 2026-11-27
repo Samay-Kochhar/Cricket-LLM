@@ -46,11 +46,13 @@ def query_stats(
             SUM(CASE WHEN {faced} AND TRY_CAST(batruns AS INTEGER) = 0 THEN 1 ELSE 0 END) AS dot_balls,
             SUM(CASE WHEN {faced} AND TRY_CAST(batruns AS INTEGER) IN (4, 6) THEN 1 ELSE 0 END) AS boundary_balls,
             COUNT(CASE WHEN {faced} THEN TRY_CAST(control AS DOUBLE) END) AS control_balls,
+            COUNT(*) FILTER (WHERE {faced} AND TRY_CAST(control AS DOUBLE) = 0) AS false_shots,
             AVG(CASE WHEN {faced} THEN TRY_CAST(control AS DOUBLE) END) * 100 AS control_percentage
         """
         rates = """runs_scored / NULLIF(dismissals, 0) AS average,
             runs_scored * 100.0 / NULLIF(balls_faced, 0) AS strike_rate,
             dot_balls * 100.0 / NULLIF(balls_faced, 0) AS dot_percentage,
+            false_shots * 100.0 / NULLIF(control_balls, 0) AS false_shot_percentage,
             boundary_balls * 100.0 / NULLIF(balls_faced, 0) AS boundary_percentage"""
     else:
         counts = f"""

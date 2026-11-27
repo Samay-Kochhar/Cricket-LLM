@@ -120,6 +120,53 @@ def test_another_format_reads_the_multiformat_database(app_page) -> None:
 
 
 @needs_db
+def test_ipl_bowling_line_and_length_shows_the_recorded_zones(app_page) -> None:
+    app = _choose_ipl(app_page("Player Explorer"))
+    app.radio(key="mf-player-role").set_value("bowling").run()
+    app.selectbox(key=f"mf-player-bowling-{IPL_KEY}").set_value(_player("bowling", "JJ Bumrah")).run()
+    app.selectbox(key="mf-player-phase-T20 leagues").set_value("Powerplay (overs 1–6)").run()
+    app.button_group(key="mf-player-section").set_value("Line & length").run()
+
+    assert not app.exception
+    chart = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert chart["data"][0]["fill"] == "toself"
+    assert any(shape["name"] == "crease-bowler" for shape in chart["layout"]["shapes"])
+    line_labels = [a["text"] for a in chart["layout"]["annotations"] if a.get("name") == "pitch-line-label"]
+    assert line_labels == ["Wide outside off", "Outside off", "On stumps", "Leg side", "Wide leg"]
+    assert any("Wickets:" in trace["text"][0] for trace in chart["data"] if trace["name"].endswith(":WIDE_DOWN_LEG"))
+    values = chart["layout"]["meta"]["colour_values"]
+    assert any(value for row in values for value in row)
+    assert any(value is None for row in values for value in row)
+    assert any("Line/length coverage:" in caption.value for caption in app.caption)
+    assert app.dataframe
+    all_balls = next(c.value for c in app.caption if "Line/length coverage:" in c.value)
+    app.radio(key="bowling-pitch-batter-hand").set_value("Left-handed").run()
+    assert not app.exception
+    left_chart = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert left_chart["layout"]["meta"]["lines"] == chart["layout"]["meta"]["lines"][-2::-1]
+    left_balls = next(c.value for c in app.caption if "Line/length coverage:" in c.value)
+    assert left_balls != all_balls
+
+
+@needs_db
+def test_ipl_bowling_compare_uses_the_selected_phase(app_page) -> None:
+    app = _choose_ipl(app_page("Compare"))
+    app.radio(key="mf-compare-mode").set_value("bowling").run()
+    app.selectbox(key=f"mf-compare-one-bowling-{IPL_KEY}").set_value(_player("bowling", "JJ Bumrah")).run()
+    app.selectbox(key=f"mf-compare-two-bowling-{IPL_KEY}").set_value(_player("bowling", "SL Malinga")).run()
+    app.selectbox(key="mf-compare-phase-T20 leagues").set_value("Powerplay (overs 1–6)")
+    next(b for b in app.button if b.label == "Compare players").click().run()
+
+    assert not app.exception
+    chart = json.loads(app.get("plotly_chart")[1].proto.spec)
+    economy = chart["data"][:2]
+    table = app.dataframe[0].value
+    assert [trace["x"] for trace in economy] == [["Powerplay"], ["Powerplay"]]
+    assert [trace["y"][0] for trace in economy] == table["Economy"].tolist()
+    assert [trace["customdata"][0] for trace in economy] == table["Legal balls"].tolist()
+
+
+@needs_db
 def test_ipl_batting_phase_analysis_filters_years_phase_and_metric(app_page) -> None:
     app = _choose_ipl(app_page("Player Explorer"))
     app.selectbox(key=f"mf-player-batting-{IPL_KEY}").set_value(_player("batting", "V Kohli")).run()
@@ -232,6 +279,9 @@ def test_compare_matchup_and_venue_render_for_another_format(app_page) -> None:
     assert not app.exception
     assert any(m.value == "## V Kohli vs RG Sharma" for m in app.markdown)
     assert app.dataframe
+    chart = json.loads(app.get("plotly_chart")[1].proto.spec)
+    assert chart["data"][0]["x"] == ["Overall", "Powerplay", "Middle overs", "Death overs"]
+    assert chart["data"][6]["y"][0] == app.dataframe[0].value.iloc[0]["False shot %"]
 
     app = _choose_ipl(app_page("Matchups"))
     app.selectbox(key=f"mf-matchup-batter-{IPL_KEY}").set_value(kohli).run()

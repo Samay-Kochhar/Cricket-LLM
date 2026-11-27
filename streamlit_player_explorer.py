@@ -241,69 +241,108 @@ def render_batting_phase_analysis(
         st.dataframe(sorted(table, key=lambda row: row["Year"]), width="stretch", hide_index=True)
 
 
+BOWLING_ZONE_METRICS = {
+    "Wickets": ("wickets", "W", 0.5),
+    "Economy": ("economy", "Econ", 0.5),
+}
+
+
+def _bowling_pitch_baseline(metric: str, cells: list[dict[str, Any]]) -> float | None:
+    if metric == "Wickets":
+        return sum(cell["wickets"] for cell in cells) / len(cells) if cells else None
+    balls = sum(cell["legal_balls"] for cell in cells)
+    runs = sum(cell["runs_conceded"] for cell in cells)
+    return 6 * runs / balls if balls else None
+
+
 def build_pitch_heatmap(
     pitch: dict[str, Any],
     *,
     colour_metric: str = "Strike rate",
     min_balls: int = 20,
 ) -> go.Figure:
+    bowling = colour_metric in BOWLING_ZONE_METRICS
+    handedness = str(pitch.get("handedness") or "").upper()
+    show_wide_leg = bowling and not handedness
     cells = [
         cell
         for cell in pitch.get("cells", [])
-        if isinstance(cell, dict) and str(cell.get("line")) != "WIDE_DOWN_LEG"
+        if isinstance(cell, dict) and (show_wide_leg or cell.get("line") != "WIDE_DOWN_LEG")
     ]
     observed_lines = {str(cell["line"]) for cell in cells}
     observed_lengths = {str(cell["length"]) for cell in cells}
-    lines = [*LINE_ORDER, *sorted(observed_lines - set(LINE_ORDER))]
-    if str(pitch.get("handedness") or "").upper() == "LHB":
+    lines = [*LINE_ORDER]
+    if show_wide_leg:
+        lines.append("WIDE_DOWN_LEG")
+    lines.extend(sorted(observed_lines - set(lines)))
+    if handedness == "LHB":
         lines.reverse()
     lengths = [*LENGTH_ORDER, *sorted(observed_lengths - set(LENGTH_ORDER))]
     cell_map = {(str(cell["length"]), str(cell["line"])): cell for cell in cells}
 
-    reliable_cells = [cell for cell in cells if int(cell.get("balls", 0) or 0) >= min_balls]
-    reliable_balls = sum(int(cell.get("balls", 0) or 0) for cell in reliable_cells)
-    reliable_runs = sum(int(cell.get("runs", 0) or 0) for cell in reliable_cells)
-    reliable_dismissals = sum(int(cell.get("dismissals", 0) or 0) for cell in reliable_cells)
-    baseline_strike_rate = (reliable_runs / reliable_balls * 100.0) if reliable_balls else 0.0
-    baseline_average = (reliable_runs / reliable_dismissals) if reliable_dismissals else None
+    balls_field = "legal_balls" if bowling else "balls"
+    reliable_cells = [cell for cell in cells if int(cell.get(balls_field, 0) or 0) >= min_balls]
+    if bowling:
+        field, abbreviation, neutral_band = BOWLING_ZONE_METRICS[colour_metric]
+        baseline = _bowling_pitch_baseline(colour_metric, reliable_cells)
+        baseline_label = f"{baseline:.1f}" if baseline is not None else "n/a"
+        chart_title = f"Line × length {colour_metric.lower()} · baseline {baseline_label}"
+        colorbar_title = f"{abbreviation} vs<br>baseline"
+    elif colour_metric == "Batting average":
+        runs = sum(int(cell.get("runs", 0) or 0) for cell in reliable_cells)
+        dismissals = sum(int(cell.get("dismissals", 0) or 0) for cell in reliable_cells)
+        baseline = runs / dismissals if dismissals else None
+        baseline_label = f"{baseline:.1f}" if baseline is not None else "n/a"
+        chart_title = f"Line × length average · baseline Avg {baseline_label}"
+        colorbar_title = "Avg vs<br>baseline"
+        neutral_band = 5.0
+    else:
+        balls = sum(int(cell.get("balls", 0) or 0) for cell in reliable_cells)
+        runs = sum(int(cell.get("runs", 0) or 0) for cell in reliable_cells)
+        baseline = runs / balls * 100.0 if balls else 0.0
+        chart_title = f"Line × length strike rate · baseline SR {baseline:.1f}"
+        colorbar_title = "SR vs<br>baseline"
+        neutral_band = 7.5
 
-    z: list[list[float | None]] = []
     cell_records: list[list[dict[str, Any]]] = []
     reliable_values: list[float] = []
     for length in lengths:
-        z_row: list[float | None] = []
         record_row: list[dict[str, Any]] = []
         for line in lines:
             cell = cell_map.get((length, line), {})
-            balls = int(cell.get("balls", 0) or 0)
+            balls = int(cell.get(balls_field, 0) or 0)
             runs = int(cell.get("runs", 0) or 0)
             dismissals = int(cell.get("dismissals", 0) or 0)
             strike_rate = float(cell["strike_rate"]) if cell.get("strike_rate") is not None else None
             average = (runs / dismissals) if dismissals else None
-            is_reliable = balls >= min_balls
-            if colour_metric == "Batting average":
-                colour_value = (
-                    average - baseline_average
-                    if is_reliable and average is not None and baseline_average is not None
-                    else None
-                )
-            elif is_reliable and strike_rate is not None:
-                colour_value = strike_rate - baseline_strike_rate
+            if bowling:
+                value = cell.get(field)
             else:
-                colour_value = None
-            z_row.append(colour_value)
+                value = average if colour_metric == "Batting average" else strike_rate
+            colour_value = (
+                value - baseline
+                if balls >= min_balls and value is not None and baseline is not None
+                else None
+            )
             if colour_value is not None:
                 reliable_values.append(float(colour_value))
             average_label = f"{average:.1f}" if average is not None else "n/a"
             if not cell:
                 annotation_text = "<b>No data</b>"
-            elif balls < min_balls:
-                annotation_text = (
-                    f"<b>SR {strike_rate:.1f}</b><br>Avg {average_label}"
-                    f"<br>W {dismissals}<br><i>Low sample</i>"
-                )
+            elif bowling:
+                avg = _pitch_rate_label(cell["average"])
+                wickets = cell["wickets"]
+                if colour_metric == "Economy":
+                    economy = _pitch_rate_label(cell["economy"])
+                    annotation_text = f"<b>Econ {economy}</b><br>Avg {avg}<br>W {wickets}"
+                else:
+                    sr = _pitch_rate_label(cell["bowling_strike_rate"])
+                    annotation_text = f"<b>W {wickets}</b><br>Avg {avg}<br>SR {sr}"
             else:
-                annotation_text = f"<b>SR {strike_rate:.1f}</b><br>Avg {average_label}<br>W {dismissals}"
+                strike_rate_label = f"{strike_rate:.1f}" if strike_rate is not None else "n/a"
+                annotation_text = f"<b>SR {strike_rate_label}</b><br>Avg {average_label}<br>W {dismissals}"
+            if cell and balls < min_balls:
+                annotation_text += "<br><i>Low sample</i>"
             record_row.append(
                 {
                     "line": line,
@@ -315,35 +354,29 @@ def build_pitch_heatmap(
                     "average": average,
                     "colour_value": colour_value,
                     "text": annotation_text,
+                    "hover": _pitch_bowling_hover(line, length, cell) if bowling else None,
                 }
             )
-        z.append(z_row)
         cell_records.append(record_row)
 
     colour_extent = max((abs(value) for value in reliable_values), default=10.0)
-    neutral_band = 5.0 if colour_metric == "Batting average" else 7.5
     yellow_band = min(0.24, neutral_band / (2 * colour_extent)) if colour_extent else 0.24
-    colorscale = [
-        [0, "#B83232"],
-        [0.5 - yellow_band, "#D9534F"],
-        [0.5, "#F2C94C"],
-        [0.5 + yellow_band, "#3FAE6A"],
-        [1, "#1F7A46"],
-    ]
+    colours = ["#B83232", "#D9534F", "#F2C94C", "#3FAE6A", "#1F7A46"]
+    if colour_metric == "Economy":
+        colours.reverse()
+    stops = [0, 0.5 - yellow_band, 0.5, 0.5 + yellow_band, 1]
+    colorscale = [[stop, colour] for stop, colour in zip(stops, colours, strict=True)]
     zmin = -colour_extent
     zmax = colour_extent
-    if colour_metric == "Batting average":
-        colorbar_title = "Avg vs<br>baseline"
-        baseline_label = f"{baseline_average:.1f}" if baseline_average is not None else "n/a"
-        chart_title = f"Line × length average · baseline Avg {baseline_label}"
-    else:
-        colorbar_title = "SR vs<br>baseline"
-        chart_title = f"Line × length strike rate · baseline SR {baseline_strike_rate:.1f}"
-
     figure = go.Figure()
     annotations: list[dict[str, Any]] = []
     row_count = len(lengths)
-    line_weights = [LINE_WEIGHTS.get(line, 1.0) for line in lines]
+    weights = LINE_WEIGHTS
+    if show_wide_leg:
+        # Split the existing leg-side space so the on-stumps zone stays centred.
+        weights = {**LINE_WEIGHTS, "DOWN_LEG": LINE_WEIGHTS["DOWN_LEG"] / 2,
+                   "WIDE_DOWN_LEG": LINE_WEIGHTS["DOWN_LEG"] / 2}
+    line_weights = [weights.get(line, 1.0) for line in lines]
     for row_index, record_row in enumerate(cell_records):
         y_top = float(row_count - row_index)
         y_bottom = y_top - 1.0
@@ -362,19 +395,9 @@ def build_pitch_heatmap(
             else:
                 position = (float(colour_value) - zmin) / (zmax - zmin) if zmax != zmin else 0.5
                 fill_colour = sample_colorscale(colorscale, [max(0.0, min(1.0, position))])[0]
-                text_colour = "#1D292E" if abs(float(colour_value)) <= (zmax * 0.22) else "#F8F6F0"
-            average_hover = f"{record['average']:.2f}" if record["average"] is not None else "n/a"
-            strike_rate_hover = (
-                f"{record['strike_rate']:.2f}" if record["strike_rate"] is not None else "n/a"
-            )
-            hover_text = (
-                f"<b>{_display_label(record['length'])} · {_display_label(record['line'])}</b>"
-                f"<br>Strike rate: {strike_rate_hover}<br>Average: {average_hover}"
-                f"<br>Dismissals: {record['dismissals']}<br>Balls: {record['balls']}"
-                f"<br>Runs: {record['runs']}"
-                if record["balls"]
-                else f"<b>{_display_label(record['length'])} · {_display_label(record['line'])}</b><br>No data"
-            )
+                near_midpoint = abs(float(colour_value)) <= (zmax * 0.22)
+                text_colour = "#1D292E" if near_midpoint else "#F8F6F0"
+            hover_text = record.get("hover") or _pitch_batting_hover(record)
             figure.add_trace(
                 go.Scatter(
                     x=polygon_x,
@@ -462,7 +485,7 @@ def build_pitch_heatmap(
         meta={
             "lines": [_display_label(line) for line in lines],
             "lengths": [_display_label(length) for length in lengths],
-            "colour_values": z,
+            "colour_values": [[record["colour_value"] for record in row] for row in cell_records],
             "low_sample_fill": LOW_SAMPLE_FILL,
             "perspective": {"top_half_width": 1.65, "bottom_half_width": 3.0},
             "line_weights": line_weights,
@@ -689,6 +712,88 @@ def _coverage_caption(label: str, payload: dict[str, Any]) -> None:
     )
 
 
+def _pitch_batting_hover(record: dict[str, Any]) -> str:
+    zone = f"<b>{_display_label(record['length'])} · {_display_label(record['line'])}</b>"
+    if not record["balls"]:
+        return f"{zone}<br>No data"
+    average = f"{record['average']:.2f}" if record["average"] is not None else "n/a"
+    strike_rate = f"{record['strike_rate']:.2f}" if record["strike_rate"] is not None else "n/a"
+    return (
+        f"{zone}<br>Strike rate: {strike_rate}<br>Average: {average}"
+        f"<br>Dismissals: {record['dismissals']}<br>Balls: {record['balls']}<br>Runs: {record['runs']}"
+    )
+
+
+def _pitch_rate_label(value: float | None, precision: int = 1) -> str:
+    return f"{value:.{precision}f}" if value is not None else "n/a"
+
+
+def _pitch_bowling_hover(line: str, length: str, cell: dict[str, Any]) -> str:
+    zone = f"<b>{_display_label(length)} · {_display_label(line)}</b>"
+    if not cell:
+        return f"{zone}<br>No data"
+    return (
+        f"{zone}<br>Economy: {_pitch_rate_label(cell['economy'], 2)}"
+        f"<br>Bowling average: {_pitch_rate_label(cell['average'], 2)}"
+        f"<br>Bowling strike rate: {_pitch_rate_label(cell['bowling_strike_rate'], 2)}"
+        f"<br>Wickets: {cell['wickets']:,}<br>Runs conceded: {cell['runs_conceded']:,}"
+    )
+
+
+def select_bowling_batter_hand() -> str | None:
+    options = {"All batters": None, "Right-handed": "RHB", "Left-handed": "LHB"}
+    selection = st.radio(
+        "Bowling against", options, horizontal=True, key="bowling-pitch-batter-hand",
+        help=(
+            "The pitch mirrors for left-handed batters. All batters combines both hands in the "
+            "right-handed layout and includes deliveries with no recorded batting hand."
+        ),
+    )
+    return options[selection]
+
+
+def render_pitch_map(
+    pitch: dict[str, Any], *, role: str, key: str | None = None, show_average_note: bool = False,
+) -> None:
+    if role == "bowling":
+        metrics = list(BOWLING_ZONE_METRICS)
+        if key and key in st.session_state and st.session_state[key] not in metrics:
+            del st.session_state[key]
+        help_text = (
+            "Wickets compares the wicket count with the average per zone. Economy compares runs per over "
+            "with the bowler’s combined economy. Both baselines use zones with at least 20 legal balls."
+        )
+        caption = (
+            "Green shows more wickets or lower economy than the bowler’s baseline. "
+            "Yellow is close to the baseline and red shows fewer wickets or higher economy. "
+            "Small samples and unavailable rates are light grey. Hover for the full bowling figures."
+        )
+    else:
+        metrics = ["Strike rate", "Batting average"]
+        help_text = (
+            "Strike rate compares each zone with the player's weighted line/length baseline. "
+            "Batting average compares runs per dismissal with the player's weighted baseline."
+        )
+        caption = (
+            "Cells show strike rate (SR), batting average (Avg) and dismissals (W). Red is below the "
+            "player's weighted baseline, yellow is around it and green is above it. Cells below 20 balls "
+            "are light grey to avoid over-interpreting small samples."
+        )
+        if show_average_note:
+            caption += (
+                " In average mode, zones without a dismissal are also grey because batting average is "
+                "not yet defined; ball counts remain on hover."
+            )
+    colour_metric = st.radio(
+        "Colour cells by", metrics, horizontal=True, key=key, help=help_text,
+    )
+    st.plotly_chart(
+        build_pitch_heatmap(pitch, colour_metric=colour_metric), width="stretch",
+        config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False},
+    )
+    st.caption(caption)
+
+
 def render_wagon_wheel(wagon: dict[str, Any]) -> None:
     if not wagon.get("sectors"):
         st.info("No wagon-wheel sector data is available for this player and phase.")
@@ -765,6 +870,7 @@ def render_player_explorer(services: dict[str, Any]) -> None:
     player_names = list(
         cached_player_names if cached_player_names is not None else repository.list_player_names()
     )
+    role = st.radio("Role", ["batting", "bowling"], format_func=str.title, horizontal=True, key="odi-player-role")
     control_left, control_right = st.columns([2, 1])
     with control_left:
         player = st.selectbox(
@@ -785,6 +891,20 @@ def render_player_explorer(services: dict[str, Any]) -> None:
 
     phase_map = {"All phases": None, "Powerplay": "powerplay", "Middle overs": "middle", "Death overs": "death"}
     phase = phase_map[phase_label]
+    if role == "bowling":
+        st.subheader(f"{player} · {phase_label}")
+        st.markdown("### Line & length")
+        batter_hand = select_bowling_batter_hand()
+        pitch = repository.get_bowler_pitch_map(player, phase=phase, batter_hand=batter_hand)
+        if pitch["cells"]:
+            render_pitch_map(pitch, role="bowling", key="bowling-pitch-colour")
+            with st.expander("All line × length cells"):
+                st.dataframe(pitch["cells"], width="stretch", hide_index=True)
+        else:
+            st.info("No recorded line and length is available for this bowler, phase and batter selection.")
+        _coverage_caption("Line/length coverage", pitch)
+        return
+
     summary = repository.get_player_batting_summary(player, phase=phase)
     if not summary:
         st.warning(f"No ODI batting evidence was found for {player} in {phase_label.lower()}.")
@@ -838,26 +958,7 @@ def render_player_explorer(services: dict[str, Any]) -> None:
     elif section == "Line & length":
         pitch = payload["pitch"]
         if pitch.get("cells"):
-            colour_metric = st.radio(
-                "Colour cells by",
-                ["Strike rate", "Batting average"],
-                horizontal=True,
-                help=(
-                    "Strike rate compares each zone with the player's weighted line/length baseline. "
-                    "Batting average compares runs per dismissal with the player's weighted baseline."
-                ),
-            )
-            st.plotly_chart(
-                build_pitch_heatmap(pitch, colour_metric=colour_metric),
-                width="stretch",
-                config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False},
-            )
-            st.caption(
-                "Cells show strike rate (SR), batting average (Avg) and dismissals (W). Red is below the "
-                "player's weighted baseline, yellow is around it and green is above it. Cells below 20 balls "
-                "are light grey to avoid over-interpreting small samples. In average mode, zones without a "
-                "dismissal are also grey because batting average is not yet defined; ball counts remain on hover."
-            )
+            render_pitch_map(pitch, role="batting", show_average_note=True)
             _coverage_caption("Line/length coverage", pitch)
             line_column, length_column = st.columns(2)
             with line_column:

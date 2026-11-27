@@ -2828,6 +2828,49 @@ class AnalyticsRepository:
         )
         return str(row[0]) if row and row[0] is not None else None
 
+    def get_bowler_pitch_map(
+        self, player_name: str, phase: str | None = None, *, batter_hand: str | None = None,
+    ) -> dict[str, Any]:
+        phase_clause, phase_params = self._phase_clause(phase)
+        hand_clause = "AND bat_hand = ?" if batter_hand else ""
+        rows = self._fetchall(
+            f"""
+            WITH deliveries AS (
+                SELECT *, NULLIF(TRIM(CAST(line AS VARCHAR)), '') AS line_code,
+                          NULLIF(TRIM(CAST(length AS VARCHAR)), '') AS length_code
+                FROM analytics.deliveries_v1
+                WHERE bowl = ? {phase_clause} {hand_clause}
+            )
+            SELECT line_code, length_code, GROUPING(line_code) AS is_total, COUNT(*) AS delivery_rows,
+                   COUNT(*) FILTER (WHERE {LEGAL_BALL_PREDICATE}) AS legal_balls,
+                   COALESCE(SUM(TRY_CAST(bowlruns AS INTEGER)), 0) AS runs_conceded,
+                   COUNT(*) FILTER (WHERE {BOWLER_WICKET_PREDICATE}) AS wickets
+            FROM deliveries
+            GROUP BY GROUPING SETS ((line_code, length_code), ())
+            ORDER BY legal_balls DESC, line_code, length_code
+            """,
+            [player_name, *phase_params, *([batter_hand] if batter_hand else [])],
+        )
+        cells = []
+        total = covered = 0
+        for line, length, is_total, deliveries, balls, runs, wickets in rows:
+            if is_total:
+                total = deliveries
+            elif line and length:
+                covered += deliveries
+                cells.append({
+                    "line": line, "length": length, "legal_balls": balls,
+                    "runs_conceded": runs, "wickets": wickets,
+                    "economy": 6 * runs / balls if balls else None,
+                    "average": runs / wickets if wickets else None,
+                    "bowling_strike_rate": balls / wickets if wickets else None,
+                })
+        return {
+            "cells": cells,
+            "handedness": batter_hand,
+            "coverage": self._coverage_dict(total, covered, "Based on the recorded line and length labels."),
+        }
+
     def get_pitch_map(
         self,
         player_name: str,

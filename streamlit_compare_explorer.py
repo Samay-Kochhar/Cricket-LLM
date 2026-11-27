@@ -6,6 +6,7 @@ from typing import Any
 import plotly.graph_objects as go
 import streamlit as st
 
+from streamlit_compare_charts import render_comparison_charts
 from streamlit_explorer_tables import render_numeric_table
 
 from backend.app.services.explorer_service import build_player_comparison
@@ -21,6 +22,7 @@ COMPARE_PHASES = {
     "middle": "Middle overs (11–40)",
     "death": "Death overs (after 40)",
 }
+PHASE_CHART_LABELS = {"": "Overall", "powerplay": "Powerplay", "middle": "Middle", "death": "Death"}
 
 
 def load_comparison(repository: object, players: list[str], **filters) -> list[dict[str, Any]]:
@@ -50,6 +52,50 @@ def build_strike_rate_figure(players: list[dict[str, Any]], metric: str = "batti
         yaxis=dict(autorange="reversed"),
     )
     return figure
+
+
+def _bowling_table_rows(players: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"Player": player["player_name"], "Legal balls": player.get("deliveries", 0),
+         "Matches": player.get("matches", 0), "Runs conceded": player.get("runs_conceded"),
+         "Wickets": player.get("wickets"), "Bowling average": player.get("bowling_average"),
+         "Economy": player.get("economy_rate"), "Bowling strike rate": player.get("bowling_strike_rate"),
+         "Dot %": player.get("dot_percentage"), "Boundary % conceded": player.get("boundary_percentage")}
+        for player in players
+    ]
+
+
+def _batting_table_rows(players: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"Player": player.get("player_name"), "Runs": player.get("runs_scored"),
+         "Balls": player.get("balls_faced"), "Dismissals": player.get("dismissals"),
+         "Batting average": player.get("average"), "Matches": player.get("matches"),
+         "Control balls": player.get("control_balls"), "Dot %": player.get("dot_percentage"),
+         "Strike Rate": player.get("strike_rate"), "Boundary %": player.get("boundary_percentage"),
+         "Control %": player.get("control_percentage"), "False shot %": player.get("false_shot_percentage")}
+        for player in players
+    ]
+
+
+def _comparison_splits(repository: object, profile: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    mode = profile["mode"]
+    table_rows = _batting_table_rows if mode == "batting" else _bowling_table_rows
+    filters = profile["filters"]
+    selected_phase = filters["phase"] or ""
+    players = profile["players"]
+    splits = {
+        PHASE_CHART_LABELS[selected_phase]:
+        table_rows([player for player in players if player.get("delivery_rows") or player.get("balls_faced")
+                    or player.get("dismissals") or player.get("deliveries")])
+    }
+    if not selected_phase and splits["Overall"]:
+        for phase in ("powerplay", "middle", "death"):
+            summaries = [
+                repository.get_explorer_player_summary(player["player_name"], mode, **{**filters, "phase": phase})
+                for player in players
+            ]
+            splits[PHASE_CHART_LABELS[phase]] = table_rows([summary for summary in summaries if summary])
+    return splits
 
 
 def render_compare_explorer(services: dict[str, Any]) -> None:
@@ -128,6 +174,7 @@ def render_compare_explorer(services: dict[str, Any]) -> None:
         try:
             with st.spinner("Loading comparison evidence…"):
                 profile = build_player_comparison(repository, request, **context)
+                profile["splits"] = _comparison_splits(repository, profile)
                 st.session_state["compare-profile"] = profile
                 st.session_state["compare-players"] = profile["players"]
                 st.session_state["compare-request"] = signature
@@ -155,7 +202,7 @@ def render_compare_explorer(services: dict[str, Any]) -> None:
 
     st.markdown(f"## {first} vs {second}")
     if not players:
-        st.warning("No ODI batting summaries are available for this pair.")
+        st.warning(f"No ODI {mode} summaries are available for this pair.")
         return
 
     profile = st.session_state["compare-profile"]
@@ -167,37 +214,17 @@ def render_compare_explorer(services: dict[str, Any]) -> None:
     for player in players:
         if player["small_sample"]:
             st.warning(f"{player['player_name']}: small sample (fewer than 24 balls).")
-    table_rows = [
-        {
-            "Player": player.get("player_name"),
-            "Runs": player.get("runs_scored"),
-            "Balls": player.get("balls_faced"),
-            "Dismissals": player.get("dismissals"),
-            "Batting average": player.get("average"),
-            "Matches": player.get("matches"),
-            "Control balls": player.get("control_balls"),
-            "Dot %": player.get("dot_percentage"),
-            "Strike Rate": player.get("strike_rate"),
-            "Boundary %": player.get("boundary_percentage"),
-            "Control %": player.get("control_percentage"),
-        }
-        for player in players
-    ]
-    if mode == "bowling":
-        table_rows = [{"Player": player["player_name"], "Legal balls": player.get("deliveries", 0),
-                       "Matches": player.get("matches", 0), "Runs conceded": player.get("runs_conceded"),
-                       "Wickets": player.get("wickets"),
-                       "Bowling average": player.get("bowling_average"),
-                       "Economy": player.get("economy_rate"),
-                       "Bowling strike rate": player.get("bowling_strike_rate"),
-                       "Dot %": player.get("dot_percentage"),
-                       "Boundary % conceded": player.get("boundary_percentage")} for player in players]
+    table_rows = _batting_table_rows(players) if mode == "batting" else _bowling_table_rows(players)
     st.markdown("### Comparison Table")
     rate_columns = (
-        ["Batting average", "Strike Rate", "Control %", "Dot %", "Boundary %"]
+        ["Batting average", "Strike Rate", "Control %", "Dot %", "Boundary %", "False shot %"]
         if mode == "batting"
         else ["Bowling average", "Economy", "Bowling strike rate", "Dot %", "Boundary % conceded"]
     )
     render_numeric_table(table_rows, rate_columns)
     st.markdown(f"### {profile['ranking']['label']}")
     st.plotly_chart(build_strike_rate_figure(players, metric, mode), use_container_width=True, config={"displayModeBar": False})
+    render_comparison_charts(
+        [(player["player_name"], player["player_name"]) for player in players],
+        profile.get("splits", profile.get("bowling_splits", {})), mode,
+    )

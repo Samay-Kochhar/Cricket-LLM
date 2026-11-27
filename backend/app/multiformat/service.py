@@ -28,7 +28,7 @@ from backend.app.cricket_analytics.cricket_definitions import LEFT_HAND_WAGON_LA
 Role = Literal["batting", "bowling"]
 Dimension = Literal["length", "line"]
 
-FILTER_COLUMNS = ("format", "gender", "competition", "venue")
+FILTER_COLUMNS = ("format", "gender", "competition", "venue", "batter_hand")
 
 PHASES = ("powerplay", "middle", "death")
 T20_PHASE_FORMATS = ("T20I", "T20 domestic", "T20 (other international)")
@@ -72,6 +72,7 @@ class DeliveryFilter:
     lines: tuple[str, ...] = ()
     opponent: str | None = None
     role: str = "batting"
+    batter_hand: str | None = None
 
     def sql(self) -> tuple[str, list[Any]]:
         clauses, params = [], []
@@ -542,9 +543,9 @@ class MultiFormatService:
     ) -> dict[str, Any]:
         """Line × length cells (deliveries with both coded) plus the coverage they rest on.
 
-        Cells carry runs off the bat per ball faced and dismissals of the batter
-        (batting), or runs conceded and bowler wickets (bowling), so the same
-        heatmap reads "how productive was this zone for the batter".
+        Batting cells describe runs off the bat per ball faced and dismissals.
+        Bowling cells also carry legal balls and bowler-charged runs for
+        bowling rates, including wides and no-balls in the runs.
         """
         where, params = flt.sql()
         key = "batter_id" if role == "batting" else "bowler_id"
@@ -553,14 +554,16 @@ class MultiFormatService:
             if role == "batting"
             else "d.is_bowler_wicket"
         )
+        bowling_fields = f", {_BOWLING_AGG}" if role == "bowling" else ""
         with self._connect() as conn:
             cells = _rows(
                 conn,
                 f"""
                 SELECT d.line, d.length,
-                       count(*) FILTER (d.wides IS NULL) AS balls,
+                       count(*) FILTER (d.wides IS NULL) AS balls_faced,
                        sum(d.runs_batter) AS runs,
                        count(*) FILTER ({dismissal}) AS dismissals
+                       {bowling_fields}
                 FROM analytics.deliveries d
                 WHERE d.{key} = ? AND {where} AND d.line IS NOT NULL AND d.length IS NOT NULL
                 GROUP BY ALL
@@ -576,12 +579,17 @@ class MultiFormatService:
                 [player_id, *params],
             ).fetchone()
         for cell in cells:
+            balls_faced = cell.pop("balls_faced")
+            if role == "bowling":
+                rates = _bowling_rates(cell)
+                cell.update(legal_balls=cell["balls"], bowling_strike_rate=rates["strike_rate"])
+            cell["balls"] = balls_faced
             cell["strike_rate"] = (
-                round(100 * cell["runs"] / cell["balls"], 2) if cell["balls"] else None
+                round(100 * cell["runs"] / balls_faced, 2) if balls_faced else None
             )
         return {
-            "cells": [c for c in cells if c["balls"]],
-            "handedness": hand if role == "batting" else None,
+            "cells": cells if role == "bowling" else [c for c in cells if c["balls"]],
+            "handedness": hand if role == "batting" else flt.batter_hand,
             "coverage": {
                 "total_balls": total,
                 "covered_balls": covered,

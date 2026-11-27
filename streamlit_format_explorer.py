@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from html import escape
 from pathlib import Path
@@ -24,6 +24,7 @@ import streamlit as st
 
 from backend.app.multiformat.categories import CATEGORIES, category, category_for
 from backend.app.multiformat.service import DeliveryFilter, MultiFormatService, player_options
+from streamlit_compare_charts import render_comparison_charts
 from streamlit_explorer_tables import render_numeric_table
 from streamlit_matchup_explorer import build_matchup_pitch_html
 from streamlit_player_explorer import (
@@ -32,11 +33,12 @@ from streamlit_player_explorer import (
     _base_layout,
     _coverage_caption,
     _display_label,
-    build_pitch_heatmap,
     build_shot_figure,
     build_year_trend_figure,
     render_batting_phase_analysis,
+    render_pitch_map,
     render_wagon_wheel,
+    select_bowling_batter_hand,
 )
 
 
@@ -542,32 +544,22 @@ def render_player_view(service: MultiFormatService, db: str, scope: ExplorerScop
 
 
 def _render_line_length(service: MultiFormatService, player_id: str, role: str, flt: DeliveryFilter, scope: ExplorerScope) -> None:
+    if role == "bowling":
+        flt = replace(flt, batter_hand=select_bowling_batter_hand())
     pitch = service.pitch_cells(player_id, role, flt)
     if not pitch["cells"]:
-        not_available("Line and length", scope, "No line or length is recorded for this player in this selection.")
+        not_available("Line and length", scope, "No deliveries have both line and length recorded in this selection.")
+        if role == "bowling":
+            _coverage_caption("Line/length coverage", pitch)
         _limitations(service, scope)
         return
-    if role == "batting":
-        colour_metric = st.radio(
-            "Colour cells by", ["Strike rate", "Batting average"], horizontal=True, key="mf-colour",
-            help=(
-                "Strike rate compares each zone with the player's weighted line/length baseline. "
-                "Batting average compares runs per dismissal with the player's weighted baseline."
-            ),
-        )
-        st.plotly_chart(
-            build_pitch_heatmap(pitch, colour_metric=colour_metric),
-            width="stretch",
-            config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False},
-        )
-        st.caption(
-            "Cells show strike rate (SR), batting average (Avg) and dismissals (W). Red is below the "
-            "player's weighted baseline, yellow is around it and green is above it. Cells below 20 balls "
-            "are light grey to avoid over-interpreting small samples."
-        )
-    else:
+    table_cells = pitch["cells"]
+    render_pitch_map(pitch, role=role, key="mf-colour" if role == "batting" else "bowling-pitch-colour")
+    if role == "bowling":
         st.markdown("#### Line × length cells (runs off the bat conceded and wickets)")
-        st.dataframe(pitch["cells"], width="stretch", hide_index=True)
+        table_fields = ("line", "length", "balls", "runs", "dismissals", "strike_rate")
+        table_cells = [{field: cell[field] for field in table_fields} for cell in pitch["cells"] if cell["balls"]]
+        st.dataframe(table_cells, width="stretch", hide_index=True)
     _coverage_caption("Line/length coverage", pitch)
     columns = st.columns(2)
     for column, dimension, order in ((columns[0], "line", LINE_ORDER), (columns[1], "length", LENGTH_ORDER)):
@@ -581,7 +573,7 @@ def _render_line_length(service: MultiFormatService, player_id: str, role: str, 
                 st.caption(f"{dimension.capitalize()}: {NOT_AVAILABLE} in this selection.")
             st.caption(result["note"])
     with st.expander("All line × length cells"):
-        st.dataframe(pitch["cells"], width="stretch", hide_index=True)
+        st.dataframe(table_cells, width="stretch", hide_index=True)
     _limitations(service, scope)
 
 
@@ -596,16 +588,20 @@ def _compare_rows(service: MultiFormatService, ids: list[str], mode: str, flt: D
         if mode == "batting":
             control = service.batting_control(player_id, flt)
             rows.append({
-                "name": name, "Player": name, "Runs": stats["runs"], "Balls": stats["balls"],
+                "name": name, "Player": name, "player_id": player_id,
+                "Runs": stats["runs"], "Balls": stats["balls"],
                 "Dismissals": stats["dismissals"], "Batting average": stats["average"],
                 "Matches": stats["matches"], "Dot %": _pct(stats["dot_balls"], stats["balls"]),
                 "Strike Rate": stats["strike_rate"],
                 "Boundary %": _pct(stats["fours"] + stats["sixes"], stats["balls"]),
                 "Control %": control["control_percentage"],
+                "False shot %": control["false_shot_percentage"],
+                "Control balls": control["recorded_balls"],
             })
         else:
             rows.append({
-                "name": name, "Player": name, "Legal balls": stats["balls"], "Matches": stats["matches"],
+                "name": name, "Player": name, "player_id": player_id,
+                "Legal balls": stats["balls"], "Matches": stats["matches"],
                 "Runs conceded": stats["runs_conceded"], "Wickets": stats["wickets"],
                 "Bowling average": stats["average"], "Economy": stats["economy"],
                 "Bowling strike rate": stats["strike_rate"], "Dot %": _pct(stats["dot_balls"], stats["balls"]),
@@ -666,7 +662,16 @@ def render_compare_view(service: MultiFormatService, db: str, scope: ExplorerSco
     if submitted:
         venue_names = "|".join(venues[venue]["names"]) if venue else None
         flt = scope.filter(**phase_fields, venue=venue_names, **years)
-        st.session_state["mf-compare-rows"] = _compare_rows(service, [first, second], mode, flt)
+        players = [first, second]
+        rows = _compare_rows(service, players, mode, flt)
+        splits = {phase_label.split(" (", 1)[0] if phase_fields else "Overall": rows}
+        if not phase_fields and rows:
+            for label, fields in (scope.phases or {}).items():
+                if fields:
+                    phase_filter = scope.filter(**fields, venue=venue_names, **years)
+                    splits[label.split(" (", 1)[0]] = _compare_rows(service, players, mode, phase_filter)
+        st.session_state["mf-compare-rows"] = rows
+        st.session_state["mf-compare-splits"] = splits
         st.session_state["mf-compare-request"] = signature
     rows = st.session_state.get("mf-compare-rows")
     if not isinstance(rows, list) or st.session_state.get("mf-compare-request") != signature:
@@ -686,9 +691,9 @@ def render_compare_view(service: MultiFormatService, db: str, scope: ExplorerSco
     for row in rows:
         if (row[ball_column] or 0) < 24:
             st.warning(f"{row['Player']}: small sample (fewer than 24 balls).")
-    table_rows = [{k: v for k, v in row.items() if k != "name"} for row in rows]
+    table_rows = [{k: v for k, v in row.items() if k not in {"name", "player_id"}} for row in rows]
     rate_columns = (
-        ["Batting average", "Strike Rate", "Control %", "Dot %", "Boundary %"]
+        ["Batting average", "Strike Rate", "Control %", "Dot %", "Boundary %", "False shot %"]
         if mode == "batting"
         else ["Bowling average", "Economy", "Bowling strike rate", "Dot %", "Boundary % conceded"]
     )
@@ -700,6 +705,10 @@ def render_compare_view(service: MultiFormatService, db: str, scope: ExplorerSco
     st.plotly_chart(
         build_bar_figure(rows, metric, metrics[metric], f"{metrics[metric]} comparison"),
         width="stretch", config={"displayModeBar": False},
+    )
+    render_comparison_charts(
+        [(first, rows[0]["Player"]), (second, rows[1]["Player"])],
+        st.session_state.get("mf-compare-splits", st.session_state.get("mf-compare-bowling-splits", {})), mode,
     )
 
 
