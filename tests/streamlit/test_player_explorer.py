@@ -12,19 +12,51 @@ from streamlit_player_explorer import (
 
 def test_year_and_phase_figures_preserve_profile_metrics() -> None:
     trend = build_year_trend_figure(
-        [{"year": 2023, "runs_scored": 100, "balls_faced": 90, "control_percentage": 88.0}]
+        [
+            {"year": 2023, "runs_scored": 100, "balls_faced": 90, "innings": 4,
+             "dismissals": 2, "average": 50.0, "strike_rate": 111.11, "control_percentage": 88.0},
+            {"year": 2024, "runs_scored": 40, "balls_faced": 25, "innings": 1,
+             "dismissals": 0, "average": None, "strike_rate": 160.0},
+        ]
     )
     phase = build_phase_figure(
-        [{"split": "Powerplay", "strike_rate": 75.0, "control_percentage": 91.0}]
+        {"Powerplay": [
+            {"year": 2023, "strike_rate": 75.0, "control_percentage": 91.0, "balls": 100, "dismissals": 2},
+            {"year": 2025, "strike_rate": 85.0, "control_percentage": 88.0, "balls": 80, "dismissals": 3},
+        ]},
+        "Strike rate",
+        range(2023, 2026),
     )
 
-    assert list(trend.data[0].x) == [2023]
-    assert list(trend.data[0].y) == [100]
-    assert list(phase.data[0].y) == [75.0]
-    assert list(phase.data[1].y) == [91.0]
+    assert all(list(trace.x) == [2023, 2024] for trace in trend.data)
+    assert [list(trace.y) for trace in trend.data] == [[100, 40], [50.0, None], [111.11, 160.0]]
+    assert {trace.yaxis for trace in trend.data} == {"y", "y2", "y3"}
+    assert "Innings: 4<br>Balls faced: 90<br>Dismissals: 2" in trend.data[0].text[0]
+    assert "Batting average: —" in trend.data[2].text[1]
+    assert not trend.data[1].connectgaps
+    assert len(phase.data) == 1
+    assert list(phase.data[0].y) == [75.0, None, 85.0]
+    assert not phase.data[0].connectgaps
     assert phase.layout.title.x == 0.01
     assert phase.layout.legend.y < 0
     assert phase.layout.margin.b >= 70
+
+
+def test_control_chart_focuses_on_the_selected_percentages() -> None:
+    rows = [
+        {"year": 2022, "control_percentage": 3.0, "control_recorded_balls": 100},
+        {"year": 2023, "control_percentage": 63.0, "control_recorded_balls": 100},
+        {"year": 2024, "control_percentage": None, "control_recorded_balls": 0},
+        {"year": 2025, "control_percentage": 68.0, "control_recorded_balls": 100},
+    ]
+    phase = build_phase_figure({"Death overs": rows}, "Control %", range(2023, 2026))
+
+    lower, upper = phase.layout.yaxis.range
+    assert 50 < lower < 63 < 68 < upper < 80
+    assert phase.layout.yaxis.ticksuffix == "%"
+    assert len(phase.data) == 1
+    assert list(phase.data[0].y) == [63, None, 68]
+    assert not phase.data[0].connectgaps
 
 
 def test_pitch_heatmap_colours_scoring_relative_to_player_baseline() -> None:

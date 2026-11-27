@@ -7,7 +7,9 @@ from typing import Any
 
 from backend.app.cricket_analytics.cricket_definitions import (
     BOWLER_WICKET_PREDICATE,
+    LEFT_HAND_WAGON_LABELS,
     LEGAL_BALL_PREDICATE,
+    RIGHT_HAND_WAGON_LABELS,
     phase_filter_clause,
     public_label,
 )
@@ -27,29 +29,6 @@ from backend.app.domain.venues import (
 from backend.app.cricket_analytics.dismissal_sql import OWN_DISMISSAL
 from backend.app.db.connection import get_connection
 from backend.app.services.player_resolution import normalize_name
-
-RIGHT_HAND_WAGON_LABELS = {
-    1: "Deep Midwicket",
-    2: "Long On",
-    3: "Long Off",
-    4: "Deep Cover",
-    5: "Deep Point",
-    6: "Third Man",
-    7: "Deep Fine Leg",
-    8: "Deep Square Leg",
-}
-
-LEFT_HAND_WAGON_LABELS = {
-    1: "Deep Cover",
-    2: "Long Off",
-    3: "Long On",
-    4: "Deep Midwicket",
-    5: "Deep Square Leg",
-    6: "Deep Fine Leg",
-    7: "Third Man",
-    8: "Deep Point",
-}
-
 
 @dataclass(slots=True)
 class AnalyticsRepository:
@@ -1218,26 +1197,41 @@ class AnalyticsRepository:
             for row in rows
         ]
 
-    def get_player_year_trend(self, player_name: str) -> list[dict[str, Any]]:
+    def get_player_year_trend(self, player_name: str, phase: str | None = None) -> list[dict[str, Any]]:
+        phase_clause, params = self._phase_clause(phase)
         rows = self._fetchall(
-            """
-            SELECT year, balls_faced, runs_scored, avg_control
-            FROM analytics.player_year_batting
-            WHERE player_name = ?
-            ORDER BY year
+            f"""
+            SELECT TRY_CAST(year AS INTEGER) AS season,
+                   COUNT(DISTINCT (p_match, inns, team_bat)) AS innings,
+                   COUNT(*) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1) AS balls_faced,
+                   SUM(TRY_CAST(batruns AS INTEGER)) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1) AS runs_scored,
+                   COUNT(*) FILTER (is_batter_dismissal) AS dismissals,
+                   COUNT(*) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1 AND TRY_CAST(batruns AS INTEGER) = 0) AS dots,
+                   COUNT(*) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1 AND TRY_CAST(batruns AS INTEGER) IN (4, 6)) AS boundaries,
+                   COUNT(TRY_CAST(control AS DOUBLE)) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1) AS control_recorded_balls,
+                   AVG(TRY_CAST(control AS DOUBLE)) FILTER (TRY_CAST(ballfaced AS INTEGER) = 1) AS avg_control
+            FROM batting_events_v1
+            WHERE bat = ? AND TRY_CAST(year AS INTEGER) IS NOT NULL {phase_clause}
+            GROUP BY season
+            ORDER BY season
             """,
-            [player_name],
+            [player_name, *params],
         )
         return [
             {
-                "year": int(row[0]),
-                "balls_faced": int(row[1]),
-                "runs_scored": int(row[2]),
-                "control_percentage": (
-                    float(row[3]) * 100 if row[3] is not None else None
-                ),
+                "year": year,
+                "innings": innings,
+                "balls_faced": balls,
+                "runs_scored": runs or 0,
+                "dismissals": dismissals,
+                "average": round((runs or 0) / dismissals, 2) if dismissals else None,
+                "strike_rate": round(100 * (runs or 0) / balls, 2) if balls else None,
+                "dot_ball_pct": round(100 * dots / balls, 2) if balls else None,
+                "boundary_percentage": round(100 * boundaries / balls, 2) if balls else None,
+                "control_recorded_balls": recorded,
+                "control_percentage": control * 100 if control is not None else None,
             }
-            for row in rows
+            for year, innings, balls, runs, dismissals, dots, boundaries, recorded, control in rows
         ]
 
     def get_player_bowling_year_trend(

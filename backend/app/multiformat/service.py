@@ -23,6 +23,8 @@ from typing import Any, Literal
 
 import duckdb
 
+from backend.app.cricket_analytics.cricket_definitions import LEFT_HAND_WAGON_LABELS, RIGHT_HAND_WAGON_LABELS
+
 Role = Literal["batting", "bowling"]
 Dimension = Literal["length", "line"]
 
@@ -515,14 +517,22 @@ class MultiFormatService:
 
     # ------------------------------------------------------------------ explorer views
     def player_year_trend(
-        self, player_id: str, role: Role, flt: DeliveryFilter
+        self, player_id: str, role: Role, flt: DeliveryFilter, *, include_control: bool = False
     ) -> list[dict[str, Any]]:
         where, params = flt.sql()
         source, key, agg, rates = _role_parts(role)
+        innings = ", count(DISTINCT (d.match_id, d.innings_no)) AS innings" if role == "batting" else ""
+        control = ""
+        if include_control and role == "batting":
+            control = """,
+                count(d.in_control) FILTER (d.faced AND d.wides IS NULL) AS control_recorded_balls,
+                round(100.0 * count(*) FILTER (d.faced AND d.wides IS NULL AND d.in_control)
+                    / NULLIF(count(d.in_control) FILTER (d.faced AND d.wides IS NULL), 0), 2) AS control_percentage
+            """
         with self._connect() as conn:
             rows = _rows(
                 conn,
-                f"SELECT d.year, {agg} FROM {source} WHERE d.{key} = ? AND {where} GROUP BY ALL ORDER BY d.year",
+                f"SELECT d.year, {agg}{innings}{control} FROM {source} WHERE d.{key} = ? AND {where} GROUP BY ALL ORDER BY d.year",
                 [player_id, *params],
             )
         return [rates(row) for row in rows]
@@ -643,6 +653,57 @@ class MultiFormatService:
             "false_shot_percentage": (
                 round(100 * (recorded - controlled) / recorded, 2) if recorded else None
             ),
+        }
+
+    def wagon_wheel(self, player_id: str, flt: DeliveryFilter) -> dict[str, Any]:
+        """Scoring sectors for the part of the batting record with a recorded direction."""
+        where, params = flt.sql()
+        with self._connect() as conn:
+            # The recorded wagon-zone numbers start two sectors earlier than
+            # the chart. Shot angles run counterclockwise from the chart's right.
+            rows = _rows(
+                conn,
+                f"""
+                SELECT CASE
+                         WHEN d.wagon_zone BETWEEN 1 AND 8 THEN 1 + (d.wagon_zone + 5) % 8
+                         WHEN d.shot_angle BETWEEN 0 AND 360 AND d.shot_magnitude > 0
+                           THEN 1 + floor(((360 - d.shot_angle) % 360) / 45)::INTEGER
+                       END AS zone_id,
+                       max(d.batter_hand) AS handedness,
+                       {_BALL_BATTING_AGG}
+                FROM analytics.deliveries d
+                WHERE d.batter_id = ? AND d.wides IS NULL AND {where}
+                GROUP BY zone_id ORDER BY zone_id
+                """,
+                [player_id, *params],
+            )
+        covered = [row for row in rows if row["zone_id"] is not None]
+        handedness = next((row["handedness"] for row in rows if row["handedness"] in {"RHB", "LHB"}), None)
+        labels = {"RHB": RIGHT_HAND_WAGON_LABELS, "LHB": LEFT_HAND_WAGON_LABELS}.get(handedness, {})
+        total_balls = sum(row["balls"] for row in rows)
+        covered_balls = sum(row["balls"] for row in covered)
+        covered_runs = sum(row["runs"] for row in covered)
+        sectors = [
+            {
+                "zone_id": row["zone_id"],
+                "label": labels.get(row["zone_id"], f"Sector {row['zone_id']}"),
+                "balls": row["balls"],
+                "runs": row["runs"],
+                "dismissals": row["dismissals"],
+                "strike_rate": round(100 * row["runs"] / row["balls"], 2),
+                "run_share_percentage": round(100 * row["runs"] / covered_runs, 2) if covered_runs else 0.0,
+            }
+            for row in covered
+        ]
+        return {
+            "handedness": handedness,
+            "sectors": sectors,
+            "coverage": {
+                "total_balls": total_balls,
+                "covered_balls": covered_balls,
+                "coverage_percentage": round(100 * covered_balls / total_balls, 2) if total_balls else 0.0,
+                "detail": "Only balls with a recorded wagon zone or shot direction are included.",
+            },
         }
 
     def shot_profile(

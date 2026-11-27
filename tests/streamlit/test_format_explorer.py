@@ -5,6 +5,7 @@ format must read the multi-format database; features the selected data cannot
 support must say so; and there is no separate "All Formats" page any more.
 """
 
+import json
 from pathlib import Path
 
 import pytest
@@ -119,7 +120,31 @@ def test_another_format_reads_the_multiformat_database(app_page) -> None:
 
 
 @needs_db
-def test_unsupported_features_show_a_not_available_note(app_page) -> None:
+def test_ipl_batting_phase_analysis_filters_years_phase_and_metric(app_page) -> None:
+    app = _choose_ipl(app_page("Player Explorer"))
+    app.selectbox(key=f"mf-player-batting-{IPL_KEY}").set_value(_player("batting", "V Kohli")).run()
+    app.button_group(key="mf-player-section").set_value("Phase analysis").run()
+    assert not app.exception
+    phase = app.selectbox(key="mf-player-phase-T20 leagues")
+    phase.set_value("Powerplay (overs 1–6)").run()
+
+    recent = app.dataframe[-1].value
+    assert recent["Year"].nunique() == 3
+    assert set(recent["Phase"]) == {"Powerplay (overs 1–6)"}
+    assert "Strike rate" in recent and "Batting average" not in recent
+    app.selectbox(key="mf-batting-phase-years").select("Last 4 years").run()
+    app.selectbox(key="mf-batting-phase-metric").select("Batting average").run()
+    four_years = app.dataframe[-1].value
+    assert four_years["Year"].nunique() == 4
+    assert "Batting average" in four_years and "Strike rate" not in four_years
+    app.selectbox(key="mf-batting-phase-metric").select("Control %").run()
+    control = app.dataframe[-1].value
+    assert set(["Control %", "Balls with control recorded"]).issubset(control.columns)
+    assert not app.exception
+
+
+@needs_db
+def test_test_cricket_shows_wagon_wheel_and_shots_but_has_no_phase_analysis(app_page) -> None:
     app = app_page("Player Explorer")
     app.selectbox(key="explorer-format").set_value("Test").run()
     assert app.selectbox(key="mf-player-phase-Test").disabled
@@ -129,10 +154,71 @@ def test_unsupported_features_show_a_not_available_note(app_page) -> None:
     assert not app.exception
     app.button_group(key="mf-player-section").set_value("Wagon wheel & shots").run()
     assert not app.exception
-    assert any("wagon wheel is not available for this format" in i.value for i in app.info)
-    assert app.get("plotly_chart")  # recorded Test shots are still shown
+    charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
+    assert [chart["data"][0]["type"] for chart in charts] == ["barpolar", "bar"]
+    assert any("Wagon-wheel coverage:" in caption.value for caption in app.caption)
     app.button_group(key="mf-player-section").set_value("Phase analysis").run()
     assert any("Phase analysis is not available for this format" in i.value for i in app.info)
+
+
+@needs_db
+def test_rohit_t20i_phase_chart_leaves_a_gap_in_2023(app_page) -> None:
+    app = app_page("Player Explorer")
+    app.selectbox(key="explorer-format").set_value("T20I").run()
+    app.selectbox(key="mf-player-batting-T20I|male|").set_value(
+        _player("batting", "RG Sharma", DeliveryFilter(format="T20I", gender="male"))
+    ).run()
+    app.button_group(key="mf-player-section").set_value("Phase analysis").run()
+
+    assert not app.exception
+    chart = json.loads(app.get("plotly_chart")[0].proto.spec)
+    powerplay = [trace for trace in chart["data"] if trace["name"] == "Powerplay (overs 1–6)"]
+    assert powerplay[0]["x"] == [2022, 2023, 2024]
+    assert powerplay[0]["y"] == [133.33, None, 134.11]
+    assert len(powerplay) == 1
+    assert not powerplay[0]["connectgaps"]
+    assert 2023 not in app.dataframe[-1].value["Year"].tolist()
+    assert "No batting record in this selection: 2023." in _text(app)
+    assert "Death overs (16–20): no balls faced in 2022." in _text(app)
+
+    app.selectbox(key="mf-batting-phase-years").set_value("Last 5 years").run()
+    chart = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert chart["data"][0]["x"] == [2020, 2021, 2022, 2023, 2024]
+    assert chart["data"][0]["y"] == [159.18, 151.46, 133.33, None, 134.11]
+
+
+@needs_db
+def test_pollard_ipl_death_overs_control_chart_uses_a_tighter_scale(app_page) -> None:
+    app = _choose_ipl(app_page("Player Explorer"))
+    app.selectbox(key=f"mf-player-batting-{IPL_KEY}").set_value(_player("batting", "KA Pollard")).run()
+    app.selectbox(key="mf-player-phase-T20 leagues").set_value("Death overs (16–20)").run()
+    app.button_group(key="mf-player-section").set_value("Phase analysis").run()
+    app.selectbox(key="mf-batting-phase-metric").set_value("Control %").run()
+
+    assert not app.exception
+    figure = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert figure["data"][0]["y"] == [78.57, 70.89, 65.0]
+    low, high = figure["layout"]["yaxis"]["range"]
+    assert 60 <= low < 65 and 78.57 < high <= 85
+
+
+@needs_db
+def test_pollard_ipl_powerplay_explains_the_gap_and_keeps_earlier_stats_available(app_page) -> None:
+    app = _choose_ipl(app_page("Player Explorer"))
+    app.selectbox(key=f"mf-player-batting-{IPL_KEY}").set_value(_player("batting", "KA Pollard")).run()
+    app.button_group(key="mf-player-section").set_value("Phase analysis").run()
+    note = "Powerplay (overs 1–6): no balls faced in 2020–2022. Last recorded strike rate: 2019."
+    assert note in _text(app)
+
+    app.selectbox(key="mf-player-phase-T20 leagues").set_value("Powerplay (overs 1–6)").run()
+    assert note in _text(app)
+    assert not app.get("plotly_chart")
+
+    app.selectbox(key="mf-batting-phase-years").set_value("Last 4 years").run()
+    chart = json.loads(app.get("plotly_chart")[0].proto.spec)
+    assert chart["data"][0]["x"] == [2019, 2020, 2021, 2022]
+    assert chart["data"][0]["y"] == [100.0, None, None, None]
+    assert not app.exception
 
 
 @needs_db

@@ -32,9 +32,11 @@ from streamlit_player_explorer import (
     _base_layout,
     _coverage_caption,
     _display_label,
-    build_phase_figure,
     build_pitch_heatmap,
     build_shot_figure,
+    build_year_trend_figure,
+    render_batting_phase_analysis,
+    render_wagon_wheel,
 )
 
 
@@ -338,7 +340,9 @@ def _year_range(start: Any, end: Any) -> dict[str, Any]:
 
 
 def build_trend_figure(rows: list[dict[str, Any]], role: str) -> go.Figure:
-    field, label = ("runs", "Runs") if role == "batting" else ("wickets", "Wickets")
+    if role == "batting":
+        return build_year_trend_figure(rows)
+    field, label = "wickets", "Wickets"
     figure = go.Figure(
         go.Scatter(
             x=[row["year"] for row in rows],
@@ -406,31 +410,20 @@ def _player_metrics(stats: dict[str, Any], control: dict[str, Any] | None, role:
     ]
 
 
-def _phase_rows(service: MultiFormatService, player_id: str, role: str, scope: ExplorerScope) -> list[dict[str, Any]]:
+def _bowling_phase_rows(service: MultiFormatService, player_id: str, scope: ExplorerScope) -> list[dict[str, Any]]:
     rows = []
     for label, fields in (scope.phases or {}).items():
         if not fields:
             continue
-        stats = _first(service.player_stats(player_id, role, scope.filter(**fields), combine_formats=True))
+        stats = _first(service.player_stats(player_id, "bowling", scope.filter(**fields), combine_formats=True))
         if not stats:
             continue
-        if role == "batting":
-            control = service.batting_control(player_id, scope.filter(**fields))
-            rows.append({
-                "split": label, "balls": stats["balls"], "runs": stats["runs"],
-                "dismissals": stats["dismissals"], "average": stats["average"],
-                "strike_rate": stats["strike_rate"],
-                "control_percentage": control["control_percentage"],
-                "dot_percentage": _pct(stats["dot_balls"], stats["balls"]),
-                "boundary_percentage": _pct(stats["fours"] + stats["sixes"], stats["balls"]),
-            })
-        else:
-            rows.append({
-                "split": label, "balls": stats["balls"], "runs_conceded": stats["runs_conceded"],
-                "wickets": stats["wickets"], "economy": stats["economy"], "average": stats["average"],
-                "strike_rate": stats["strike_rate"],
-                "dot_percentage": _pct(stats["dot_balls"], stats["balls"]),
-            })
+        rows.append({
+            "split": label, "balls": stats["balls"], "runs_conceded": stats["runs_conceded"],
+            "wickets": stats["wickets"], "economy": stats["economy"], "average": stats["average"],
+            "strike_rate": stats["strike_rate"],
+            "dot_percentage": _pct(stats["dot_balls"], stats["balls"]),
+        })
     return rows
 
 
@@ -495,28 +488,44 @@ def render_player_view(service: MultiFormatService, db: str, scope: ExplorerScop
         if scope.phases is None:
             not_available("Phase analysis", scope, "Phases are defined for limited-overs cricket only.")
             return
-        rows = _phase_rows(service, player_id, role, scope)
-        if not rows:
-            st.info("No phase split is available for this player.")
-        elif role == "batting":
-            st.plotly_chart(build_phase_figure(rows), width="stretch", config={"displayModeBar": False})
-            if all(row["control_percentage"] is None for row in rows):
-                st.caption(f"Control %: {NOT_AVAILABLE} — no in-control judgement is recorded for these balls.")
-            st.dataframe(rows, width="stretch", hide_index=True)
+        if role == "batting":
+            batting_years = {
+                row["year"] for row in service.player_year_trend(player_id, role, scope.filter())
+                if row["year"] is not None
+            }
+            phases = {
+                label: [
+                    {**row, "boundary_percentage": _pct(row["fours"] + row["sixes"], row["balls"])}
+                    for row in service.player_year_trend(
+                        player_id, "batting", scope.filter(**fields), include_control=True,
+                    )
+                ]
+                for label, fields in scope.phases.items()
+                if fields and (not phase_fields or fields == phase_fields)
+            }
+            render_batting_phase_analysis(phases, batting_years=batting_years, key="mf-batting-phase")
         else:
-            st.plotly_chart(
-                build_bar_figure([{**r, "name": r["split"]} for r in rows], "economy", "Economy", "Economy by phase"),
-                width="stretch", config={"displayModeBar": False},
-            )
-            st.dataframe(rows, width="stretch", hide_index=True)
+            rows = _bowling_phase_rows(service, player_id, scope)
+            if not rows:
+                st.info("No phase split is available for this player.")
+            else:
+                st.plotly_chart(
+                    build_bar_figure([{**r, "name": r["split"]} for r in rows], "economy", "Economy", "Economy by phase"),
+                    width="stretch", config={"displayModeBar": False},
+                )
+                st.dataframe(rows, width="stretch", hide_index=True)
 
     elif section == "Line & length":
         _render_line_length(service, player_id, role, flt, scope)
 
     else:
+        wagon = service.wagon_wheel(player_id, flt) if role == "batting" else None
         wagon_column, shot_column = st.columns([1, 1])
         with wagon_column:
-            not_available("The wagon wheel", scope, "Wagon-wheel zones are recorded only in the men's ODI data.")
+            if wagon is not None:
+                render_wagon_wheel(wagon)
+            else:
+                st.info("Choose the batting role to see the wagon wheel.")
         with shot_column:
             if role != "batting":
                 st.info("Recorded shots describe batters. Choose the batting role to see them.")
@@ -527,6 +536,9 @@ def render_player_view(service: MultiFormatService, db: str, scope: ExplorerScop
                     _coverage_caption("Shot-type coverage", shots)
                 else:
                     not_available("Shot evidence", scope, "No shot labels are recorded for this player and selection.")
+        if wagon and wagon["sectors"]:
+            st.markdown("#### Wagon sectors")
+            st.dataframe(wagon["sectors"], width="stretch", hide_index=True)
 
 
 def _render_line_length(service: MultiFormatService, player_id: str, role: str, flt: DeliveryFilter, scope: ExplorerScope) -> None:

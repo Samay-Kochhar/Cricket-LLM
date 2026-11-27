@@ -28,8 +28,8 @@ leagues, The Hundred and domestic cricket, men's and women's.
   are ODI, Test, T20I, other international T20s, T20 franchise leagues, T20 domestic,
   The Hundred, List A and First-class, following the ICC's official status of each match
   (see [Data coverage](docs/data-coverage.md) for the rules and which competitions are held). Men's ODIs (the default) use the original ODI
-  database and pages; every other selection reads the multi-format database and says
-  plainly when an ODI-only feature (e.g. wagon wheels) is not available for that format.
+  database and pages. Every other selection reads the multi-format database and shows
+  wagon wheels when the selected balls have recorded shot directions.
   It is served read-only at `/api/v2/data`, and the chat answers questions naming other
   formats or leagues (IPL, Tests, T20Is, BBL, ...) from it, stating the line/length limits;
   ODI questions keep their existing path.

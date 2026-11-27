@@ -19,6 +19,28 @@ BOWLER_WICKET_PREDICATE = (
     "('caught', 'bowled', 'leg before wicket', 'stumped', 'hit wicket', 'caught and bowled')"
 )
 
+RIGHT_HAND_WAGON_LABELS = {
+    1: "Deep Midwicket",
+    2: "Long On",
+    3: "Long Off",
+    4: "Deep Cover",
+    5: "Deep Point",
+    6: "Third Man",
+    7: "Deep Fine Leg",
+    8: "Deep Square Leg",
+}
+
+LEFT_HAND_WAGON_LABELS = {
+    1: "Deep Cover",
+    2: "Long Off",
+    3: "Long On",
+    4: "Deep Midwicket",
+    5: "Deep Square Leg",
+    6: "Deep Fine Leg",
+    7: "Third Man",
+    8: "Deep Point",
+}
+
 
 def phase_case_expression(over_expression: str = "TRY_CAST(over AS DOUBLE)") -> str:
     return (

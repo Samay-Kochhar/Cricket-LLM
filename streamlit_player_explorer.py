@@ -5,6 +5,7 @@ from typing import Any
 import plotly.graph_objects as go
 import streamlit as st
 from plotly.colors import sample_colorscale
+from plotly.subplots import make_subplots
 
 
 PAPER_COLOR = "rgba(0,0,0,0)"
@@ -52,51 +53,192 @@ def _base_layout(figure: go.Figure, *, height: int = 390) -> go.Figure:
 
 
 def build_year_trend_figure(rows: list[dict[str, Any]]) -> go.Figure:
-    figure = go.Figure(
-        go.Scatter(
-            x=[row["year"] for row in rows],
-            y=[row["runs_scored"] for row in rows],
-            mode="lines+markers",
-            line=dict(color=ORANGE, width=3),
-            marker=dict(size=8),
-            customdata=[[row.get("balls_faced"), row.get("control_percentage")] for row in rows],
-            hovertemplate=(
-                "%{x}: %{y:.0f} runs<br>Balls: %{customdata[0]:.0f}"
-                "<br>Control: %{customdata[1]:.1f}%<extra></extra>"
+    figure = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.085)
+    metrics = (
+        ("Runs", [row.get("runs_scored", row.get("runs")) for row in rows], ORANGE),
+        ("Batting average", [row.get("average") for row in rows], GREEN),
+        ("Strike rate", [row.get("strike_rate") for row in rows], "#82B4FF"),
+    )
+    years = [row["year"] for row in rows]
+    hover = []
+    for index, row in enumerate(rows):
+        details = [
+            ("Runs", metrics[0][1][index], ",.0f"),
+            ("Batting average", metrics[1][1][index], ".2f"),
+            ("Strike rate", metrics[2][1][index], ".2f"),
+            ("Innings", row.get("innings"), ",.0f"),
+            ("Balls faced", row.get("balls_faced", row.get("balls")), ",.0f"),
+            ("Dismissals", row.get("dismissals"), ",.0f"),
+        ]
+        if row.get("control_percentage") is not None:
+            details.append(("Control %", row["control_percentage"], ".1f"))
+        hover.append("<br>".join(
+            f"{label}: {format(value, spec) if value is not None else '—'}"
+            for label, value, spec in details
+        ))
+    for panel, (label, values, color) in enumerate(metrics, start=1):
+        figure.add_trace(
+            go.Scatter(
+                x=years,
+                y=values,
+                mode="lines+markers",
+                line=dict(color=color, width=3),
+                marker=dict(size=8),
+                connectgaps=False,
+                text=hover,
+                hovertemplate="<b>%{x}</b><br>%{text}<extra></extra>",
+                name=label,
             ),
-            name="Runs",
+            row=panel,
+            col=1,
         )
-    )
-    figure.update_layout(title="Runs by year", xaxis_title="Year", yaxis_title="Runs", showlegend=False)
-    return _base_layout(figure)
+        figure.update_yaxes(title_text=label, rangemode="tozero", automargin=True, row=panel, col=1)
+    tick_step = max(1, (max(years) - min(years) + 9) // 10) if years else 1
+    figure.update_xaxes(tickformat="d", dtick=tick_step, tick0=min(years, default=0))
+    figure.update_xaxes(title_text="Year", row=3, col=1)
+    figure.update_layout(title="Batting by year", showlegend=False, hovermode="closest")
+    return _base_layout(figure, height=540)
 
 
-def build_phase_figure(rows: list[dict[str, Any]]) -> go.Figure:
-    labels = [str(row["split"]) for row in rows]
+ODI_PHASES = {
+    "Powerplay (overs 1–10)": "powerplay",
+    "Middle overs (11–40)": "middle",
+    "Death overs (41–50)": "death",
+}
+PHASE_METRICS = {
+    "Strike rate": "strike_rate",
+    "Control %": "control_percentage",
+    "Batting average": "average",
+    "Runs": "runs",
+    "Dot ball %": "dot_ball_pct",
+    "Boundary %": "boundary_percentage",
+}
+
+
+def build_phase_figure(
+    phases: dict[str, list[dict[str, Any]]], metric: str, years: range
+) -> go.Figure:
     figure = go.Figure()
-    figure.add_bar(
-        x=labels,
-        y=[row.get("strike_rate") for row in rows],
-        name="Strike rate",
-        marker_color=ORANGE,
-    )
-    figure.add_bar(
-        x=labels,
-        y=[row.get("control_percentage") for row in rows],
-        name="Control %",
-        marker_color=GREEN,
-    )
+    field = PHASE_METRICS[metric]
+    visible_values = []
+    for (label, rows), color in zip(phases.items(), (ORANGE, GREEN, "#82B4FF")):
+        by_year = {row["year"]: row for row in rows}
+        values = [by_year.get(year, {}).get(field) for year in years]
+        observed = [value for value in values if value is not None]
+        if not observed:
+            continue
+        visible_values.extend(observed)
+        details = []
+        for year in years:
+            row = by_year.get(year, {})
+            sample = f"Balls faced: {row.get('balls', 0):,}<br>Dismissals: {row.get('dismissals', 0):,}"
+            if field == "control_percentage":
+                sample += f"<br>Balls with control recorded: {row.get('control_recorded_balls', 0):,}"
+            details.append(sample)
+        figure.add_scatter(
+            x=list(years), y=values, name=label, mode="lines+markers", connectgaps=False,
+            line=dict(color=color, width=3), marker=dict(size=8), text=details,
+            cliponaxis=False,
+            hovertemplate=f"%{{x}} · {label}<br>{metric}: %{{y:,.2f}}<br>%{{text}}<extra></extra>",
+        )
+    title = f"{metric} by year and phase" if len(phases) > 1 else f"{metric} by year · {next(iter(phases))}"
+    yaxis = dict(rangemode="tozero", automargin=True)
+    if field == "control_percentage" and visible_values:
+        low, high = min(visible_values), max(visible_values)
+        padding = max(2, 0.1 * (high - low), (10 - (high - low)) / 2)
+        yaxis = dict(range=[max(0, low - padding), min(100, high + padding)], ticksuffix="%", automargin=True)
     figure.update_layout(
-        title="Phase scoring and control",
-        barmode="group",
-        yaxis_title="Rate / percentage",
+        title=title, yaxis_title=metric,
+        xaxis=dict(
+            title=dict(text="Year", standoff=6),
+            tick0=years.start, dtick=max(1, (len(years) + 9) // 10), tickformat="d",
+            range=[years.start - 0.35, years.stop - 0.65],
+        ),
+        yaxis=yaxis,
+        legend=dict(orientation="h", yanchor="top", y=-0.3, x=0),
+        showlegend=len(phases) > 1,
     )
     figure = _base_layout(figure)
-    figure.update_layout(
-        margin=dict(l=24, r=24, t=72, b=82),
-        legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="left", x=0),
-    )
+    figure.update_layout(margin=dict(b=106))
     return figure
+
+
+def _season_ranges(years: list[int]) -> str:
+    spans: list[tuple[int, int]] = []
+    for year in years:
+        if spans and year == spans[-1][1] + 1:
+            spans[-1] = (spans[-1][0], year)
+        else:
+            spans.append((year, year))
+    return ", ".join(str(start) if start == end else f"{start}–{end}" for start, end in spans)
+
+
+def render_batting_phase_analysis(
+    phases: dict[str, list[dict[str, Any]]], *, batting_years: set[int], key: str
+) -> None:
+    if not batting_years:
+        st.info("No year-by-year batting record is available for this selection.")
+        return
+
+    metric_column, years_column = st.columns(2)
+    with metric_column:
+        metric = st.selectbox("Metric", list(PHASE_METRICS), key=f"{key}-metric")
+    with years_column:
+        window = st.selectbox("Years", ["Last 3 years", "Last 4 years", "Last 5 years", "All years"], key=f"{key}-years")
+    latest = max(batting_years)
+    first = min(batting_years) if window == "All years" else latest - int(window.split()[1]) + 1
+    years = range(first, latest + 1)
+    st.caption(f"{first}–{latest} · The year range stays the same when you switch phases.")
+    field = PHASE_METRICS[metric]
+    if field == "control_percentage":
+        st.caption("The scale zooms in on the recorded control percentages. Hover over a point to see how many balls were used.")
+    elif field == "average":
+        st.caption("Batting average is runs per dismissal. Years with zero dismissals have no average.")
+
+    figure = build_phase_figure(phases, metric, years)
+    if figure.data:
+        st.plotly_chart(figure, width="stretch", config={"displayModeBar": False})
+    else:
+        st.info(
+            f"{metric} is unavailable in this view. "
+            "Choose a longer year range to see earlier results when available."
+        )
+
+    missing_years = [year for year in years if year not in batting_years]
+    if missing_years:
+        st.caption(f"No batting record in this selection: {_season_ranges(missing_years)}.")
+
+    table = []
+    for label, rows in phases.items():
+        by_year = {row["year"]: row for row in rows}
+        no_balls = [year for year in years if year in batting_years and not by_year.get(year, {}).get("balls")]
+        if no_balls:
+            note = f"{label}: no balls faced in {_season_ranges(no_balls)}."
+            metric_years = [row["year"] for row in rows if row["year"] is not None and row.get(field) is not None]
+            if metric_years and max(metric_years) < first:
+                note += f" Last recorded {metric.lower()}: {max(metric_years)}."
+            st.caption(note)
+        missing_metric = [
+            row["year"] for row in rows if row["year"] in years and row["balls"] and row.get(field) is None
+        ]
+        if missing_metric:
+            reason = {"control_percentage": "control was unrecorded", "average": "zero dismissals"}.get(
+                field, f"{metric.lower()} is unavailable"
+            )
+            st.caption(f"{label}: {reason} in {_season_ranges(sorted(missing_metric))}.")
+        for row in rows:
+            if row["year"] in years:
+                value = row.get(field)
+                entry = {
+                    "Year": row["year"], "Phase": label,
+                    metric: round(value, 2) if value is not None else None,
+                    "Balls faced": row["balls"], "Dismissals": row["dismissals"],
+                }
+                if field == "control_percentage":
+                    entry["Balls with control recorded"] = row["control_recorded_balls"]
+                table.append(entry)
+    if table:
+        st.dataframe(sorted(table, key=lambda row: row["Year"]), width="stretch", hide_index=True)
 
 
 def build_pitch_heatmap(
@@ -408,7 +550,7 @@ def build_wagon_wheel(wagon: dict[str, Any]) -> go.Figure:
     )
     theta = [(int(sector.get("zone_id", 1)) - 1) * 45 + 22.5 for sector in sectors]
     shares = [float(sector.get("run_share_percentage", 0) or 0) for sector in sectors]
-    max_share = max(shares, default=1.0)
+    max_share = max(shares, default=0.0) or 1.0
 
     def sector_colour(share: float) -> str:
         strength = min(max(share / max_share, 0.0), 1.0)
@@ -488,6 +630,7 @@ def build_wagon_wheel(wagon: dict[str, Any]) -> go.Figure:
                 xref="paper",
                 yref="paper",
                 text=left_side,
+                visible=handedness in {"LHB", "RHB"},
                 textangle=-90,
                 showarrow=False,
                 font=dict(size=11, color="#B7E6C4"),
@@ -498,6 +641,7 @@ def build_wagon_wheel(wagon: dict[str, Any]) -> go.Figure:
                 xref="paper",
                 yref="paper",
                 text=right_side,
+                visible=handedness in {"LHB", "RHB"},
                 textangle=90,
                 showarrow=False,
                 font=dict(size=11, color="#B7E6C4"),
@@ -545,6 +689,22 @@ def _coverage_caption(label: str, payload: dict[str, Any]) -> None:
     )
 
 
+def render_wagon_wheel(wagon: dict[str, Any]) -> None:
+    if not wagon.get("sectors"):
+        st.info("No wagon-wheel sector data is available for this player and phase.")
+        return
+    st.plotly_chart(
+        build_wagon_wheel(wagon),
+        width="stretch",
+        config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False},
+    )
+    st.caption(
+        "Each field sector shows runs and its share of wagon-covered runs. Hover for the zone name, "
+        "balls, strike rate and dismissals."
+    )
+    _coverage_caption("Wagon-wheel coverage", wagon)
+
+
 def _breakdown_rows(repository: Any, player: str, group_by: str, phase: str | None) -> list[dict[str, Any]]:
     return repository.get_line_length_breakdown(
         player,
@@ -566,7 +726,18 @@ def load_player_section(
     if section == "Overview":
         return {"trend": repository.get_player_year_trend(player)}
     if section == "Phase analysis":
-        return {"phase_rows": repository.get_player_phase_summary(player)}
+        batting_years = {
+            row["year"] for row in repository.get_player_year_trend(player) if row["year"] is not None
+        }
+        phase_years = {
+            label: [
+                {**row, "runs": row["runs_scored"], "balls": row["balls_faced"]}
+                for row in repository.get_player_year_trend(player, phase=phase_id)
+            ]
+            for label, phase_id in ODI_PHASES.items()
+            if phase is None or phase == phase_id
+        }
+        return {"batting_years": batting_years, "phase_years": phase_years}
     if section == "Line & length":
         return {"pitch": repository.get_pitch_map(player, phase=phase)}
     if section == "Wagon wheel & shots":
@@ -660,12 +831,9 @@ def render_player_explorer(services: dict[str, Any]) -> None:
             st.info("No year-level batting trend is available for this player.")
 
     elif section == "Phase analysis":
-        phase_rows = payload["phase_rows"]
-        if phase_rows:
-            st.plotly_chart(build_phase_figure(phase_rows), width="stretch", config={"displayModeBar": False})
-            st.dataframe(phase_rows, width="stretch", hide_index=True)
-        else:
-            st.info("No phase split is available for this player.")
+        render_batting_phase_analysis(
+            payload["phase_years"], batting_years=payload["batting_years"], key="odi-batting-phase",
+        )
 
     elif section == "Line & length":
         pitch = payload["pitch"]
@@ -708,19 +876,7 @@ def render_player_explorer(services: dict[str, Any]) -> None:
         shots = payload["shots"]
         wagon_column, shot_column = st.columns([1, 1])
         with wagon_column:
-            if wagon.get("sectors"):
-                st.plotly_chart(
-                    build_wagon_wheel(wagon),
-                    width="stretch",
-                    config={"displayModeBar": False, "scrollZoom": False, "doubleClick": False},
-                )
-                st.caption(
-                    "Each field sector shows runs and its share of wagon-covered runs. Hover for the zone name, "
-                    "balls, strike rate and dismissals."
-                )
-                _coverage_caption("Wagon-wheel coverage", wagon)
-            else:
-                st.info("No wagon-wheel sector data is available for this player and phase.")
+            render_wagon_wheel(wagon)
         with shot_column:
             if shots.get("metrics"):
                 st.plotly_chart(build_shot_figure(shots), width="stretch", config={"displayModeBar": False})
